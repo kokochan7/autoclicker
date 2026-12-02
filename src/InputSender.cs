@@ -1,0 +1,69 @@
+using System;
+using System.Runtime.InteropServices;
+
+namespace AutoClicker
+{
+    /// <summary>Sends key and mouse button presses with SendInput, the standard Windows API for this.</summary>
+    internal sealed class InputSender : IKeyOutput
+    {
+        /// <summary>Tag on every event we send ("ACLK"), so they are easy to tell apart.</summary>
+        public static readonly UIntPtr Marker = new UIntPtr(0x41434C4B);
+
+        private static readonly int InputSize = Marshal.SizeOf(typeof(Native.INPUT));
+
+        public void Down(int vk) => Send(vk, true);
+        public void Up(int vk) => Send(vk, false);
+
+        private static void Send(int vk, bool down)
+        {
+            var input = KeyNames.IsMouse(vk) ? MouseInput(vk, down) : KeyboardInput(vk, down);
+            Native.SendInput(1, new[] { input }, InputSize);
+        }
+
+        private static Native.INPUT MouseInput(int vk, bool down)
+        {
+            uint flags = 0, data = 0;
+            switch (vk)
+            {
+                case KeyNames.VK_LBUTTON: flags = down ? Native.MOUSEEVENTF_LEFTDOWN : Native.MOUSEEVENTF_LEFTUP; break;
+                case KeyNames.VK_RBUTTON: flags = down ? Native.MOUSEEVENTF_RIGHTDOWN : Native.MOUSEEVENTF_RIGHTUP; break;
+                case KeyNames.VK_MBUTTON: flags = down ? Native.MOUSEEVENTF_MIDDLEDOWN : Native.MOUSEEVENTF_MIDDLEUP; break;
+                case KeyNames.VK_XBUTTON1: flags = down ? Native.MOUSEEVENTF_XDOWN : Native.MOUSEEVENTF_XUP; data = 1; break;
+                case KeyNames.VK_XBUTTON2: flags = down ? Native.MOUSEEVENTF_XDOWN : Native.MOUSEEVENTF_XUP; data = 2; break;
+            }
+            return new Native.INPUT
+            {
+                type = Native.INPUT_MOUSE,
+                u = new Native.InputUnion { mi = new Native.MOUSEINPUT { dwFlags = flags, mouseData = data, dwExtraInfo = Marker } },
+            };
+        }
+
+        private static Native.INPUT KeyboardInput(int vk, bool down)
+        {
+            // Send the hardware scan code as well as the virtual key, because many games read scan codes.
+            uint sc = Native.MapVirtualKey((uint)vk, Native.MAPVK_VK_TO_VSC_EX);
+            uint flags = down ? 0 : Native.KEYEVENTF_KEYUP;
+            ushort scan = (ushort)(sc & 0xFF);
+            if (scan != 0)
+            {
+                flags |= Native.KEYEVENTF_SCANCODE;
+                if ((sc & 0xFF00) == 0xE000 || (sc & 0xFF00) == 0xE100) flags |= Native.KEYEVENTF_EXTENDEDKEY;
+            }
+            return new Native.INPUT
+            {
+                type = Native.INPUT_KEYBOARD,
+                u = new Native.InputUnion
+                {
+                    ki = new Native.KEYBDINPUT
+                    {
+                        // With KEYEVENTF_SCANCODE Windows uses wScan; wVk stays set for keys without a scan code.
+                        wVk = scan != 0 ? (ushort)0 : (ushort)vk,
+                        wScan = scan,
+                        dwFlags = flags,
+                        dwExtraInfo = Marker,
+                    },
+                },
+            };
+        }
+    }
+}
