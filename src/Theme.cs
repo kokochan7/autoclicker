@@ -8,6 +8,18 @@ namespace AutoClicker
     /// <summary>Colours, fonts and a few dark-styled controls.</summary>
     internal static class Theme
     {
+        /// <summary>Screen scale: 1.0 at 100%, 1.5 at 150%, 2.0 at 200% (common on 4K screens).</summary>
+        public static readonly float Scale = ReadScale();
+
+        /// <summary>Scales a size in pixels (designed at 100%) to the current screen.</summary>
+        public static int S(int px) => (int)Math.Round(px * Scale);
+
+        private static float ReadScale()
+        {
+            try { using (var g = Graphics.FromHwnd(IntPtr.Zero)) return Math.Max(1f, g.DpiX / 96f); }
+            catch { return 1f; }
+        }
+
         public static readonly Color Back = Color.FromArgb(0x16, 0x17, 0x1A);
         public static readonly Color Panel = Color.FromArgb(0x1F, 0x20, 0x24);
         public static readonly Color Field = Color.FromArgb(0x2A, 0x2B, 0x30);
@@ -35,14 +47,14 @@ namespace AutoClicker
                 Font = font ?? Body,
                 ForeColor = color ?? Text,
                 BackColor = Color.Transparent,
-                Margin = new Padding(0, 6, 8, 6),
+                Margin = new Padding(0, S(6), S(8), S(6)),
                 Anchor = AnchorStyles.Left,
             };
         }
 
         public static FlatButton MakeButton(string text, bool primary = false)
         {
-            return new FlatButton { Text = text, Primary = primary, Margin = new Padding(0, 3, 6, 3) };
+            return new FlatButton { Text = text, Primary = primary, Margin = new Padding(0, S(3), S(6), S(3)) };
         }
 
         public static NumericUpDown MakeNumber(int min, int max)
@@ -55,9 +67,9 @@ namespace AutoClicker
                 ForeColor = Text,
                 BorderStyle = BorderStyle.FixedSingle,
                 Font = Body,
-                Width = 110,
+                Width = S(110),
                 ThousandsSeparator = false,
-                Margin = new Padding(0, 3, 6, 3),
+                Margin = new Padding(0, S(3), S(6), S(3)),
                 Anchor = AnchorStyles.Left,
             };
         }
@@ -71,7 +83,7 @@ namespace AutoClicker
                 ForeColor = Text,
                 Font = Body,
                 FlatStyle = FlatStyle.Flat,
-                Margin = new Padding(0, 5, 6, 5),
+                Margin = new Padding(0, S(5), S(6), S(5)),
                 Anchor = AnchorStyles.Left,
             };
             c.FlatAppearance.BorderColor = Border;
@@ -88,7 +100,7 @@ namespace AutoClicker
                 ForeColor = Text,
                 BorderStyle = BorderStyle.FixedSingle,
                 Font = Body,
-                Margin = new Padding(0, 3, 6, 3),
+                Margin = new Padding(0, S(3), S(6), S(3)),
                 Anchor = AnchorStyles.Left | AnchorStyles.Right,
             };
         }
@@ -107,9 +119,17 @@ namespace AutoClicker
             FlatAppearance.BorderSize = 0;
             Font = Theme.BodyBold;
             ForeColor = Theme.Text;
-            Height = 30;
+            Height = Math.Max(Theme.S(30), Font.Height + Theme.S(12));
             AutoSize = false;
             Cursor = Cursors.Hand;
+        }
+
+        /// <summary>Makes the button wide enough for the longest of these labels.</summary>
+        public void FitWidth(params string[] labels)
+        {
+            int w = 0;
+            foreach (var l in labels) w = Math.Max(w, TextRenderer.MeasureText(l, Font).Width);
+            Width = Math.Max(Width, w + Theme.S(24));
         }
 
         protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
@@ -124,7 +144,7 @@ namespace AutoClicker
                                  : (_hover ? Theme.FieldHover : Theme.Field);
             if (!Enabled) fill = Theme.Panel;
             var r = new Rectangle(0, 0, Width - 1, Height - 1);
-            using (var path = Rounded(r, 5))
+            using (var path = Rounded(r, Theme.S(5)))
             using (var b = new SolidBrush(fill))
             using (var p = new Pen(Primary ? fill : Theme.Border))
             {
@@ -160,8 +180,8 @@ namespace AutoClicker
             BackColor = Theme.Field;
             ForeColor = Theme.Text;
             Font = Theme.Body;
-            ItemHeight = 22;
-            Margin = new Padding(0, 3, 6, 3);
+            ItemHeight = Math.Max(Theme.S(22), Theme.Body.Height + Theme.S(6));
+            Margin = new Padding(0, Theme.S(3), Theme.S(6), Theme.S(3));
         }
 
         protected override void OnDrawItem(DrawItemEventArgs e)
@@ -172,7 +192,7 @@ namespace AutoClicker
             Color back = selected && !inBox ? Theme.FieldHover : Theme.Field;
             Color fore = !inBox && e.Index == SelectedIndex ? Theme.Accent : Theme.Text;
             using (var b = new SolidBrush(back)) e.Graphics.FillRectangle(b, e.Bounds);
-            var r = new Rectangle(e.Bounds.X + 6, e.Bounds.Y, e.Bounds.Width - 6, e.Bounds.Height);
+            var r = new Rectangle(e.Bounds.X + Theme.S(6), e.Bounds.Y, e.Bounds.Width - Theme.S(6), e.Bounds.Height);
             TextRenderer.DrawText(e.Graphics, GetItemText(Items[e.Index]), Font, r, fore,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
         }
