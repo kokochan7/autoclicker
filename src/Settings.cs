@@ -1,0 +1,147 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+
+namespace AutoClicker
+{
+    /// <summary>All saved state: the macro list and the master on/off switch.</summary>
+    public sealed class AppSettings
+    {
+        public bool MacrosOn = true;
+        public List<Macro> Macros = new List<Macro>();
+
+        /// <summary>%APPDATA%\AutoClicker\settings.ini</summary>
+        public static string DefaultPath =>
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AutoClicker", "settings.ini");
+
+        public static AppSettings Load(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return new AppSettings();
+                return Parse(File.ReadAllText(path, Encoding.UTF8));
+            }
+            catch (Exception)
+            {
+                // A broken file should never stop the app from starting.
+                return new AppSettings();
+            }
+        }
+
+        /// <summary>Writes to a temp file first, then swaps it in, so a crash can't leave half a file.</summary>
+        public void Save(string path)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            string tmp = path + ".tmp";
+            File.WriteAllText(tmp, Serialize(), new UTF8Encoding(false));
+            if (File.Exists(path)) File.Replace(tmp, path, null);
+            else File.Move(tmp, path);
+        }
+
+        public string Serialize()
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("# AutoClicker settings");
+            sb.AppendLine("[app]");
+            sb.AppendLine("macros_on=" + (MacrosOn ? "true" : "false"));
+            foreach (var m in Macros)
+            {
+                sb.AppendLine();
+                sb.AppendLine("[macro]");
+                sb.AppendLine("name=" + Escape(m.Name));
+                sb.AppendLine("enabled=" + (m.Enabled ? "true" : "false"));
+                sb.AppendLine("trigger=" + m.TriggerKey.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("output=" + m.OutputKey.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("delay_ms=" + m.DelayMs.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("hold_ms=" + m.HoldMs.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("mode=" + m.Mode);
+                sb.AppendLine("repeat_count=" + m.RepeatCount.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("block_trigger=" + (m.BlockTrigger ? "true" : "false"));
+            }
+            return sb.ToString();
+        }
+
+        public static AppSettings Parse(string text)
+        {
+            var s = new AppSettings();
+            Macro cur = null;
+            string section = "";
+            foreach (var raw in text.Split('\n'))
+            {
+                var line = raw.TrimEnd('\r').Trim();
+                if (line.Length == 0 || line.StartsWith("#")) continue;
+                if (line.StartsWith("[") && line.EndsWith("]"))
+                {
+                    section = line.Substring(1, line.Length - 2).Trim().ToLowerInvariant();
+                    if (section == "macro")
+                    {
+                        cur = new Macro();
+                        s.Macros.Add(cur);
+                    }
+                    continue;
+                }
+                int eq = line.IndexOf('=');
+                if (eq <= 0) continue;
+                string key = line.Substring(0, eq).Trim().ToLowerInvariant();
+                string val = line.Substring(eq + 1).Trim();
+
+                if (section == "app")
+                {
+                    if (key == "macros_on") s.MacrosOn = ParseBool(val, true);
+                }
+                else if (section == "macro" && cur != null)
+                {
+                    switch (key)
+                    {
+                        case "name": cur.Name = Unescape(val); break;
+                        case "enabled": cur.Enabled = ParseBool(val, true); break;
+                        case "trigger": cur.TriggerKey = ParseInt(val, 0); break;
+                        case "output": cur.OutputKey = ParseInt(val, 0); break;
+                        case "delay_ms": cur.DelayMs = ParseInt(val, 200); break;
+                        case "hold_ms": cur.HoldMs = ParseInt(val, 20); break;
+                        case "repeat_count": cur.RepeatCount = ParseInt(val, 5); break;
+                        case "block_trigger": cur.BlockTrigger = ParseBool(val, true); break;
+                        case "mode":
+                            PlaybackMode mode;
+                            if (Enum.TryParse(val, true, out mode) && Enum.IsDefined(typeof(PlaybackMode), mode)) cur.Mode = mode;
+                            break;
+                    }
+                }
+            }
+            foreach (var m in s.Macros) m.Normalize();
+            return s;
+        }
+
+        private static int ParseInt(string v, int fallback)
+        {
+            int r;
+            return int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out r) ? r : fallback;
+        }
+
+        private static bool ParseBool(string v, bool fallback)
+        {
+            if (string.Equals(v, "true", StringComparison.OrdinalIgnoreCase) || v == "1") return true;
+            if (string.Equals(v, "false", StringComparison.OrdinalIgnoreCase) || v == "0") return false;
+            return fallback;
+        }
+
+        private static string Escape(string s) => (s ?? "").Replace("\\", "\\\\").Replace("\r", "").Replace("\n", "\\n");
+
+        private static string Unescape(string s)
+        {
+            var sb = new StringBuilder();
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (s[i] == '\\' && i + 1 < s.Length)
+                {
+                    char c = s[++i];
+                    sb.Append(c == 'n' ? '\n' : c);
+                }
+                else sb.Append(s[i]);
+            }
+            return sb.ToString();
+        }
+    }
+}

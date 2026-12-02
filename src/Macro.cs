@@ -1,0 +1,137 @@
+using System;
+using System.Collections.Generic;
+
+namespace AutoClicker
+{
+    /// <summary>The five playback options.</summary>
+    public enum PlaybackMode
+    {
+        /// <summary>Each trigger press plays the key once.</summary>
+        PlayOnce = 0,
+        /// <summary>Each trigger press plays the key a set number of times.</summary>
+        PlayMultipleTimes = 1,
+        /// <summary>First press starts repeating, next press stops.</summary>
+        Toggle = 2,
+        /// <summary>Repeats only while the trigger key is held down.</summary>
+        WhileHeld = 3,
+        /// <summary>Every press adds one playback (of the set count) to a queue that plays in order.</summary>
+        Queue = 4,
+    }
+
+    /// <summary>One macro: a trigger key that plays an output key with a delay.</summary>
+    public sealed class Macro
+    {
+        public const int MinDelayMs = 1;
+        public const int MaxDelayMs = 600000;
+        public const int MaxHoldMs = 10000;
+        public const int MaxRepeatCount = 100000;
+
+        public string Name = "New macro";
+        public bool Enabled = true;
+
+        /// <summary>Virtual-key code of the trigger. Mouse buttons use VK 2, 4, 5, 6.</summary>
+        public int TriggerKey;
+
+        /// <summary>Virtual-key code that gets played. Mouse buttons use VK 1, 2, 4, 5, 6.</summary>
+        public int OutputKey;
+
+        /// <summary>Time between the start of one key press and the next, in ms.</summary>
+        public int DelayMs = 200;
+
+        /// <summary>How long each key press is held down before release, in ms.</summary>
+        public int HoldMs = 20;
+
+        public PlaybackMode Mode = PlaybackMode.Toggle;
+
+        /// <summary>Used by "Play multiple times" and "Queue".</summary>
+        public int RepeatCount = 5;
+
+        /// <summary>When true the trigger key's normal action is blocked while macros are on.</summary>
+        public bool BlockTrigger = true;
+
+        public bool IsComplete => TriggerKey != 0 && OutputKey != 0;
+
+        public Macro Clone() => (Macro)MemberwiseClone();
+
+        /// <summary>Clamps every number into a safe range.</summary>
+        public void Normalize()
+        {
+            if (Name == null) Name = "";
+            DelayMs = Clamp(DelayMs, MinDelayMs, MaxDelayMs);
+            HoldMs = Clamp(HoldMs, 0, MaxHoldMs);
+            RepeatCount = Clamp(RepeatCount, 1, MaxRepeatCount);
+            if (!Enum.IsDefined(typeof(PlaybackMode), Mode)) Mode = PlaybackMode.Toggle;
+            // Left mouse is never a trigger: it would make the app's own window unclickable.
+            if (TriggerKey == KeyNames.VK_LBUTTON) TriggerKey = 0;
+        }
+
+        /// <summary>Hold time actually used: always shorter than the delay so presses don't overlap.</summary>
+        public int EffectiveHoldMs => Math.Max(0, Math.Min(HoldMs, DelayMs - 1));
+
+        /// <summary>How many presses one trigger press plays, or -1 for "until stopped".</summary>
+        public int PressesPerRun
+        {
+            get
+            {
+                switch (Mode)
+                {
+                    case PlaybackMode.PlayOnce: return 1;
+                    case PlaybackMode.PlayMultipleTimes:
+                    case PlaybackMode.Queue: return RepeatCount;
+                    default: return -1;
+                }
+            }
+        }
+
+        private static int Clamp(int v, int lo, int hi) => v < lo ? lo : (v > hi ? hi : v);
+    }
+
+    /// <summary>Readable names for virtual-key codes.</summary>
+    public static class KeyNames
+    {
+        public const int VK_LBUTTON = 0x01;
+        public const int VK_RBUTTON = 0x02;
+        public const int VK_MBUTTON = 0x04;
+        public const int VK_XBUTTON1 = 0x05;
+        public const int VK_XBUTTON2 = 0x06;
+
+        public static bool IsMouse(int vk) => vk == VK_LBUTTON || vk == VK_RBUTTON || vk == VK_MBUTTON || vk == VK_XBUTTON1 || vk == VK_XBUTTON2;
+
+        private static readonly Dictionary<int, string> Names = BuildNames();
+
+        public static string Name(int vk)
+        {
+            if (vk == 0) return "(not set)";
+            string n;
+            return Names.TryGetValue(vk, out n) ? n : "Key 0x" + vk.ToString("X2");
+        }
+
+        private static Dictionary<int, string> BuildNames()
+        {
+            var d = new Dictionary<int, string>
+            {
+                { VK_LBUTTON, "Left click" }, { VK_RBUTTON, "Right click" }, { VK_MBUTTON, "Middle click" },
+                { VK_XBUTTON1, "Mouse 4 (back)" }, { VK_XBUTTON2, "Mouse 5 (forward)" },
+                { 0x08, "Backspace" }, { 0x09, "Tab" }, { 0x0D, "Enter" }, { 0x13, "Pause" }, { 0x14, "Caps Lock" },
+                { 0x1B, "Esc" }, { 0x20, "Space" }, { 0x21, "Page Up" }, { 0x22, "Page Down" }, { 0x23, "End" },
+                { 0x24, "Home" }, { 0x25, "Left arrow" }, { 0x26, "Up arrow" }, { 0x27, "Right arrow" },
+                { 0x28, "Down arrow" }, { 0x2C, "Print Screen" }, { 0x2D, "Insert" }, { 0x2E, "Delete" },
+                { 0x5B, "Left Win" }, { 0x5C, "Right Win" }, { 0x5D, "Menu" },
+                { 0x6A, "Num *" }, { 0x6B, "Num +" }, { 0x6D, "Num -" }, { 0x6E, "Num ." }, { 0x6F, "Num /" },
+                { 0x90, "Num Lock" }, { 0x91, "Scroll Lock" },
+                { 0xA0, "Left Shift" }, { 0xA1, "Right Shift" }, { 0xA2, "Left Ctrl" }, { 0xA3, "Right Ctrl" },
+                { 0xA4, "Left Alt" }, { 0xA5, "Right Alt" },
+                { 0x10, "Shift" }, { 0x11, "Ctrl" }, { 0x12, "Alt" },
+                { 0xAD, "Mute" }, { 0xAE, "Volume down" }, { 0xAF, "Volume up" },
+                { 0xB0, "Next track" }, { 0xB1, "Previous track" }, { 0xB2, "Stop media" }, { 0xB3, "Play/Pause" },
+                { 0xBA, ";" }, { 0xBB, "=" }, { 0xBC, "," }, { 0xBD, "-" }, { 0xBE, "." }, { 0xBF, "/" },
+                { 0xC0, "`" }, { 0xDB, "[" }, { 0xDC, "\\" }, { 0xDD, "]" }, { 0xDE, "'" },
+            };
+            for (int i = 0; i <= 9; i++) d[0x30 + i] = i.ToString();
+            for (int i = 0; i < 26; i++) d[0x41 + i] = ((char)('A' + i)).ToString();
+            for (int i = 0; i <= 9; i++) d[0x60 + i] = "Num " + i;
+            for (int i = 1; i <= 24; i++) d[0x70 + i - 1] = "F" + i;
+            return d;
+        }
+    }
+}
