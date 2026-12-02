@@ -121,7 +121,7 @@ namespace AutoClicker
 
         private void BuildUi()
         {
-            Text = "AutoClicker";
+            Text = AppInfo.Name;
             BackColor = Theme.Back;
             ForeColor = Theme.Text;
             Font = Theme.Body;
@@ -134,7 +134,7 @@ namespace AutoClicker
 
             // Header
             var header = new Panel { Dock = DockStyle.Top, Height = S(64), BackColor = Theme.Panel, Padding = new Padding(S(20), 0, S(20), 0) };
-            var title = new Label { Text = "AUTOCLICKER", Font = Theme.Title, ForeColor = Theme.Text, AutoSize = true, Location = new Point(S(20), S(10)) };
+            var title = new Label { Text = "CLICK++", Font = Theme.Title, ForeColor = Theme.Text, AutoSize = true, Location = new Point(S(20), S(10)) };
             var subtitle = new Label { Text = "Key repeat and macro playback", Font = Theme.Small, ForeColor = Theme.Dim, AutoSize = true, Location = new Point(S(22), S(38)) };
             _masterButton = new FlatButton { Width = S(150), Anchor = AnchorStyles.Top | AnchorStyles.Right };
             _masterButton.Height = Math.Max(S(34), _masterButton.Font.Height + S(16));
@@ -284,7 +284,7 @@ namespace AutoClicker
         private void BuildTray()
         {
             var menu = new ContextMenuStrip { BackColor = Theme.Panel, ForeColor = Theme.Text, ShowImageMargin = false };
-            var open = new ToolStripMenuItem("Open AutoClicker", null, (s, e) => ShowFromTray());
+            var open = new ToolStripMenuItem("Open " + AppInfo.Name, null, (s, e) => ShowFromTray());
             _trayToggle = new ToolStripMenuItem("Macros on", null, (s, e) => SetMaster(!_engine.On));
             var exit = new ToolStripMenuItem("Exit", null, (s, e) => ExitApp());
             menu.Items.AddRange(new ToolStripItem[] { open, _trayToggle, new ToolStripSeparator(), exit });
@@ -292,7 +292,7 @@ namespace AutoClicker
             _tray = new NotifyIcon
             {
                 Icon = Icon ?? SystemIcons.Application,
-                Text = "AutoClicker",
+                Text = AppInfo.Name,
                 ContextMenuStrip = menu,
                 Visible = true,
             };
@@ -358,7 +358,7 @@ namespace AutoClicker
             int i = _list.SelectedIndex;
             if (i < 0) return;
             var m = _settings.Macros[i];
-            var answer = MessageBox.Show(this, "Delete \"" + m.Name + "\"?", "AutoClicker", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            var answer = MessageBox.Show(this, "Delete \"" + m.Name + "\"?", AppInfo.Name, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (answer != DialogResult.Yes) return;
             _settings.Macros.RemoveAt(i);
             LoadList(i);
@@ -512,7 +512,7 @@ namespace AutoClicker
             _masterButton.Primary = on;
             _masterButton.Invalidate();
             _trayToggle.Checked = on;
-            _tray.Text = on ? "AutoClicker (on)" : "AutoClicker (off)";
+            _tray.Text = on ? AppInfo.Name + " (on)" : AppInfo.Name + " (off)";
             UpdateStatus();
         }
 
@@ -546,7 +546,7 @@ namespace AutoClicker
                 if (!_trayTipShown)
                 {
                     _trayTipShown = true;
-                    _tray.ShowBalloonTip(3000, "AutoClicker is still running",
+                    _tray.ShowBalloonTip(3000, AppInfo.Name + " is still running",
                         "Your macros keep working. Right-click the tray icon to turn them off or exit.", ToolTipIcon.Info);
                 }
                 return;

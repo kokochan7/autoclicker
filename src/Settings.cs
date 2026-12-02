@@ -6,15 +6,31 @@ using System.Text;
 
 namespace AutoClicker
 {
+    public static class AppInfo
+    {
+        public const string Name = "Click++";
+    }
+
     /// <summary>All saved state: the macro list and the master on/off switch.</summary>
     public sealed class AppSettings
     {
         public bool MacrosOn = true;
         public List<Macro> Macros = new List<Macro>();
 
-        /// <summary>%APPDATA%\AutoClicker\settings.ini</summary>
+        /// <summary>%APPDATA%\Click++\settings.ini</summary>
         public static string DefaultPath =>
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), AppInfo.Name, "settings.ini");
+
+        /// <summary>Where the first version (named AutoClicker) kept its settings.</summary>
+        public static string OldPath =>
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AutoClicker", "settings.ini");
+
+        /// <summary>Loads settings, bringing over macros saved by the old AutoClicker name the first time.</summary>
+        public static AppSettings LoadDefault()
+        {
+            if (!File.Exists(DefaultPath) && File.Exists(OldPath)) return Load(OldPath);
+            return Load(DefaultPath);
+        }
 
         public static AppSettings Load(string path)
         {
@@ -43,7 +59,7 @@ namespace AutoClicker
         public string Serialize()
         {
             var sb = new StringBuilder();
-            sb.AppendLine("# AutoClicker settings");
+            sb.AppendLine("# " + AppInfo.Name + " settings");
             sb.AppendLine("[app]");
             sb.AppendLine("macros_on=" + (MacrosOn ? "true" : "false"));
             foreach (var m in Macros)
