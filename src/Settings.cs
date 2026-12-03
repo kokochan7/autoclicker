@@ -8,7 +8,7 @@ namespace AutoClicker
 {
     public static class AppInfo
     {
-        public const string Name = "Click++";
+        public const string Name = "Curad";
     }
 
     /// <summary>All saved state: the macro list and the master on/off switch.</summary>
@@ -17,18 +17,25 @@ namespace AutoClicker
         public bool MacrosOn = true;
         public List<Macro> Macros = new List<Macro>();
 
-        /// <summary>%APPDATA%\Click++\settings.ini</summary>
+        /// <summary>%APPDATA%\Curad\settings.ini</summary>
         public static string DefaultPath =>
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), AppInfo.Name, "settings.ini");
 
-        /// <summary>Where the first version (named AutoClicker) kept its settings.</summary>
-        public static string OldPath =>
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AutoClicker", "settings.ini");
+        /// <summary>Folders earlier versions used, newest first, so saved macros carry over.</summary>
+        private static readonly string[] OldFolders = { "Click++", "AutoClicker" };
 
-        /// <summary>Loads settings, bringing over macros saved by the old AutoClicker name the first time.</summary>
+        /// <summary>Loads settings, bringing over macros saved under an earlier app name the first time.</summary>
         public static AppSettings LoadDefault()
         {
-            if (!File.Exists(DefaultPath) && File.Exists(OldPath)) return Load(OldPath);
+            if (!File.Exists(DefaultPath))
+            {
+                string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+                foreach (var folder in OldFolders)
+                {
+                    string old = Path.Combine(appData, folder, "settings.ini");
+                    if (File.Exists(old)) return Load(old);
+                }
+            }
             return Load(DefaultPath);
         }
 

@@ -10,11 +10,11 @@ namespace AutoClicker
         private static void Main(string[] args)
         {
             bool createdNew;
-            using (var mutex = new Mutex(true, @"Local\ClickPlusPlus.SingleInstance", out createdNew))
+            using (var mutex = new Mutex(true, @"Local\Curad.SingleInstance", out createdNew))
             {
                 if (!createdNew)
                 {
-                    MessageBox.Show("Click++ is already running. Look for its icon in the system tray.", AppInfo.Name,
+                    MessageBox.Show(AppInfo.Name + " is already running. Look for its icon in the system tray.", AppInfo.Name,
                         MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
@@ -37,7 +37,7 @@ namespace AutoClicker
                 }
                 catch (Exception ex)
                 {
-                    MessageBox.Show("Click++ hit an error and has to close:\n\n" + ex.Message, AppInfo.Name,
+                    MessageBox.Show(AppInfo.Name + " hit an error and has to close:\n\n" + ex.Message, AppInfo.Name,
                         MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
                 finally
