@@ -1,4 +1,4 @@
-# AutoClicker
+# Curad
 
 A small Windows 10/11 app that repeats a key or mouse click when you press a trigger key, with a delay you set in milliseconds. It works with any keyboard, including the SteelSeries Apex 3, and doesn't need SteelSeries GG or any other vendor software running.
 
@@ -6,7 +6,7 @@ It is one 66 KB `.exe` with nothing to install. It uses .NET Framework 4.8, whic
 
 ## Using it
 
-1. Double-click `AutoClicker.exe`. The first time, Windows may show "Windows protected your PC" because the file isn't signed. Click **More info**, then **Run anyway**.
+1. Double-click `Curad.exe`. The first time, Windows may show "Windows protected your PC" because the file isn't signed. Click **More info**, then **Run anyway**.
 2. Pick the macro on the left (or click **+ New**).
 3. Click **Trigger key** and press the key or mouse button that starts the macro. Any key works, plus right, middle, and the two side mouse buttons.
 4. Click **Key to repeat** and press the key or mouse button to play.
@@ -30,10 +30,10 @@ Changes save automatically. Closing the window keeps the app running in the syst
 
 ## Good to know
 
-- If the game runs as administrator, Windows won't let a normal app send it keys. Right-click `AutoClicker.exe` and choose **Run as administrator**.
+- If the game runs as administrator, Windows won't let a normal app send it keys. Right-click `Curad.exe` and choose **Run as administrator**.
 - Some online games don't allow macro tools. Check the game's rules before using it there.
-- Settings live in `%APPDATA%\AutoClicker\settings.ini`.
-- Start it hidden in the tray with `AutoClicker.exe --tray`.
+- Settings live in `%APPDATA%\Curad\settings.ini`. Macros saved by earlier versions are brought over automatically.
+- Start it hidden in the tray with `Curad.exe --tray`.
 
 ## Building
 
@@ -44,4 +44,4 @@ dotnet test tests/AutoClicker.Tests.csproj
 dotnet build AutoClicker.csproj -c Release
 ```
 
-The app is written to `bin/Release/net48/AutoClicker.exe`.
+The app is written to `bin/Release/net48/Curad.exe`.

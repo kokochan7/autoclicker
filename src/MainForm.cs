@@ -121,36 +121,41 @@ namespace AutoClicker
 
         private void BuildUi()
         {
-            Text = "AutoClicker";
+            Text = AppInfo.Name;
             BackColor = Theme.Back;
             ForeColor = Theme.Text;
             Font = Theme.Body;
-            AutoScaleMode = AutoScaleMode.Dpi;
-            AutoScaleDimensions = new SizeF(96f, 96f);
-            ClientSize = new Size(860, 560);
-            MinimumSize = new Size(760, 520);
+            // Sizes are scaled by hand with S() so the window looks the same at 100%, 150%, 200% (4K) and so on.
+            AutoScaleMode = AutoScaleMode.None;
+            ClientSize = new Size(S(860), S(560));
+            MinimumSize = new Size(S(760), S(520));
             StartPosition = FormStartPosition.CenterScreen;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
             // Header
-            var header = new Panel { Dock = DockStyle.Top, Height = 64, BackColor = Theme.Panel, Padding = new Padding(20, 0, 20, 0) };
-            var title = new Label { Text = "AUTOCLICKER", Font = Theme.Title, ForeColor = Theme.Text, AutoSize = true, Location = new Point(20, 10) };
-            var subtitle = new Label { Text = "Key repeat and macro playback", Font = Theme.Small, ForeColor = Theme.Dim, AutoSize = true, Location = new Point(22, 38) };
-            _masterButton = new FlatButton { Width = 150, Height = 34, Anchor = AnchorStyles.Top | AnchorStyles.Right };
-            _masterButton.Location = new Point(header.Width - 20 - _masterButton.Width, 15);
+            var header = new Panel { Dock = DockStyle.Top, Height = S(64), BackColor = Theme.Panel, Padding = new Padding(S(20), 0, S(20), 0) };
+            var title = new Label { Text = "CURAD", Font = Theme.Title, ForeColor = Theme.Text, AutoSize = true, Location = new Point(S(20), S(10)) };
+            var subtitle = new Label { Text = "Key repeat and macro playback", Font = Theme.Small, ForeColor = Theme.Dim, AutoSize = true, Location = new Point(S(22), S(38)) };
+            _masterButton = new FlatButton { Width = S(150), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            _masterButton.Height = Math.Max(S(34), _masterButton.Font.Height + S(16));
+            _masterButton.FitWidth("MACROS OFF", "MACROS ON");
+            _masterButton.Location = new Point(header.Width - S(20) - _masterButton.Width, S(15));
             _masterButton.Click += (s, e) => SetMaster(!_engine.On);
+            subtitle.Top = title.Top + title.PreferredHeight;
+            header.Height = Math.Max(header.Height, subtitle.Top + subtitle.PreferredHeight + S(10));
+            _masterButton.Top = Math.Max(S(8), (header.Height - _masterButton.Height) / 2);
             header.Controls.Add(title);
             header.Controls.Add(subtitle);
             header.Controls.Add(_masterButton);
-            header.Resize += (s, e) => _masterButton.Left = header.ClientSize.Width - 20 - _masterButton.Width;
+            header.Resize += (s, e) => _masterButton.Left = header.ClientSize.Width - S(20) - _masterButton.Width;
 
             // Footer
-            var footer = new Panel { Dock = DockStyle.Bottom, Height = 30, BackColor = Theme.Panel, Padding = new Padding(20, 0, 20, 0) };
+            var footer = new Panel { Dock = DockStyle.Bottom, Height = S(30), BackColor = Theme.Panel, Padding = new Padding(S(20), 0, S(20), 0) };
             _status = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Font = Theme.Small, ForeColor = Theme.Dim };
             footer.Controls.Add(_status);
 
             // Left: macro list
-            var left = new Panel { Dock = DockStyle.Left, Width = 250, BackColor = Theme.Back, Padding = new Padding(20, 16, 12, 16) };
+            var left = new Panel { Dock = DockStyle.Left, Width = S(250), BackColor = Theme.Back, Padding = new Padding(S(20), S(16), S(12), S(16)) };
             var listHeader = Theme.MakeLabel("MACROS", Theme.Section, Theme.Accent);
             listHeader.Dock = DockStyle.Top;
             _list = new ListBox
@@ -160,30 +165,33 @@ namespace AutoClicker
                 ForeColor = Theme.Text,
                 BorderStyle = BorderStyle.None,
                 DrawMode = DrawMode.OwnerDrawFixed,
-                ItemHeight = 44,
+                ItemHeight = Math.Max(S(44), Theme.BodyBold.Height + Theme.Small.Height + S(10)),
                 IntegralHeight = false,
             };
             _list.DrawItem += DrawListItem;
             _list.SelectedIndexChanged += (s, e) => LoadEditor();
-            var listButtons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 42, Padding = new Padding(0, 6, 0, 0), BackColor = Theme.Back, WrapContents = false };
-            _newButton = Theme.MakeButton("+ New", true); _newButton.Width = 70;
-            _duplicateButton = Theme.MakeButton("Copy"); _duplicateButton.Width = 68;
-            _deleteButton = Theme.MakeButton("Delete"); _deleteButton.Width = 68;
+            var listButtons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = S(42), Padding = new Padding(0, S(6), 0, 0), BackColor = Theme.Back, WrapContents = false };
+            _newButton = Theme.MakeButton("+ New", true); _newButton.Width = S(70);
+            _duplicateButton = Theme.MakeButton("Copy"); _duplicateButton.Width = S(68);
+            _deleteButton = Theme.MakeButton("Delete"); _deleteButton.Width = S(68);
+            _newButton.FitWidth("+ New"); _duplicateButton.FitWidth("Copy"); _deleteButton.FitWidth("Delete");
+            listButtons.Height = _newButton.Height + S(12);
+            left.Width = Math.Max(left.Width, _newButton.Width + _duplicateButton.Width + _deleteButton.Width + S(20 + 12 + 18));
             _newButton.Click += (s, e) => AddMacro(NewDefaultMacro());
             _duplicateButton.Click += (s, e) => { var m = Selected; if (m != null) { var c = m.Clone(); c.Name = m.Name + " (copy)"; AddMacro(c); } };
             _deleteButton.Click += (s, e) => DeleteSelected();
             listButtons.Controls.AddRange(new Control[] { _newButton, _duplicateButton, _deleteButton });
-            var listSpacer = new Panel { Dock = DockStyle.Top, Height = 6 };
+            var listSpacer = new Panel { Dock = DockStyle.Top, Height = S(6) };
             left.Controls.Add(_list);
             left.Controls.Add(listSpacer);
             left.Controls.Add(listHeader);
             left.Controls.Add(listButtons);
 
             // Right: editor
-            var right = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Back, Padding = new Padding(12, 16, 20, 16) };
-            _editor = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Panel, Padding = new Padding(20, 14, 20, 14), AutoScroll = true };
+            var right = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Back, Padding = new Padding(S(12), S(16), S(20), S(16)) };
+            _editor = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Panel, Padding = new Padding(S(20), S(14), S(20), S(14)), AutoScroll = true };
             _emptyLabel = Theme.MakeLabel("Click \"+ New\" to make your first macro.", Theme.Body, Theme.Dim);
-            _emptyLabel.Location = new Point(20, 20);
+            _emptyLabel.Location = new Point(S(20), S(20));
             right.Controls.Add(_editor);
             right.Controls.Add(_emptyLabel);
 
@@ -203,7 +211,7 @@ namespace AutoClicker
             grid.SetColumnSpan(section, 2);
 
             _name = Theme.MakeText();
-            _name.Width = 300;
+            _name.Width = S(300);
             _name.TextChanged += (s, e) => Changed();
             AddRow(grid, "Name", _name);
 
@@ -212,16 +220,16 @@ namespace AutoClicker
             AddRow(grid, "", _enabled);
 
             _triggerButton = Theme.MakeButton("");
-            _triggerButton.Width = 300;
+            _triggerButton.Width = S(300);
             _triggerButton.Click += (s, e) => BeginCapture(CaptureTarget.Trigger);
             AddRow(grid, "Trigger key", _triggerButton);
 
             _outputButton = Theme.MakeButton("");
-            _outputButton.Width = 300;
+            _outputButton.Width = S(300);
             _outputButton.Click += (s, e) => BeginCapture(CaptureTarget.Output);
             AddRow(grid, "Key to repeat", _outputButton);
 
-            _mode = new DarkCombo { Width = 300 };
+            _mode = new DarkCombo { Width = S(300) };
             _mode.Items.AddRange(ModeNames);
             _mode.SelectedIndexChanged += (s, e) => Changed();
             AddRow(grid, "Playback option", _mode);
@@ -242,12 +250,12 @@ namespace AutoClicker
             _block.CheckedChanged += (s, e) => Changed();
             AddRow(grid, "", _block);
 
-            _modeHelp = new Label { AutoSize = true, MaximumSize = new Size(480, 0), Font = Theme.Body, ForeColor = Theme.Dim, Margin = new Padding(0, 14, 0, 4) };
+            _modeHelp = new Label { AutoSize = true, MaximumSize = new Size(S(480), 0), Font = Theme.Body, ForeColor = Theme.Dim, Margin = new Padding(0, S(14), 0, S(4)) };
             grid.Controls.Add(_modeHelp, 0, grid.RowCount);
             grid.SetColumnSpan(_modeHelp, 2);
             grid.RowCount++;
 
-            _warning = new Label { AutoSize = true, MaximumSize = new Size(480, 0), Font = Theme.Body, ForeColor = Theme.Warn, Margin = new Padding(0, 4, 0, 4) };
+            _warning = new Label { AutoSize = true, MaximumSize = new Size(S(480), 0), Font = Theme.Body, ForeColor = Theme.Warn, Margin = new Padding(0, S(4), 0, S(4)) };
             grid.Controls.Add(_warning, 0, grid.RowCount);
             grid.SetColumnSpan(_warning, 2);
             grid.RowCount++;
@@ -259,6 +267,8 @@ namespace AutoClicker
             Controls.Add(footer);
             Controls.Add(header);
         }
+
+        private static int S(int px) => Theme.S(px);
 
         private static Label AddRow(TableLayoutPanel grid, string label, Control control)
         {
@@ -274,7 +284,7 @@ namespace AutoClicker
         private void BuildTray()
         {
             var menu = new ContextMenuStrip { BackColor = Theme.Panel, ForeColor = Theme.Text, ShowImageMargin = false };
-            var open = new ToolStripMenuItem("Open AutoClicker", null, (s, e) => ShowFromTray());
+            var open = new ToolStripMenuItem("Open " + AppInfo.Name, null, (s, e) => ShowFromTray());
             _trayToggle = new ToolStripMenuItem("Macros on", null, (s, e) => SetMaster(!_engine.On));
             var exit = new ToolStripMenuItem("Exit", null, (s, e) => ExitApp());
             menu.Items.AddRange(new ToolStripItem[] { open, _trayToggle, new ToolStripSeparator(), exit });
@@ -282,7 +292,7 @@ namespace AutoClicker
             _tray = new NotifyIcon
             {
                 Icon = Icon ?? SystemIcons.Application,
-                Text = "AutoClicker",
+                Text = AppInfo.Name,
                 ContextMenuStrip = menu,
                 Visible = true,
             };
@@ -309,10 +319,12 @@ namespace AutoClicker
             var m = _settings.Macros[e.Index];
             bool sel = (e.State & DrawItemState.Selected) != 0;
             using (var b = new SolidBrush(sel ? Theme.FieldHover : Theme.Panel)) e.Graphics.FillRectangle(b, e.Bounds);
-            if (sel) using (var a = new SolidBrush(Theme.Accent)) e.Graphics.FillRectangle(a, e.Bounds.X, e.Bounds.Y, 3, e.Bounds.Height);
+            if (sel) using (var a = new SolidBrush(Theme.Accent)) e.Graphics.FillRectangle(a, e.Bounds.X, e.Bounds.Y, S(3), e.Bounds.Height);
 
-            var nameRect = new Rectangle(e.Bounds.X + 12, e.Bounds.Y + 4, e.Bounds.Width - 16, 20);
-            var subRect = new Rectangle(e.Bounds.X + 12, e.Bounds.Y + 22, e.Bounds.Width - 16, 18);
+            int nameH = Theme.BodyBold.Height, subH = Theme.Small.Height;
+            int top = e.Bounds.Y + Math.Max(0, (e.Bounds.Height - nameH - subH) / 2);
+            var nameRect = new Rectangle(e.Bounds.X + S(12), top, e.Bounds.Width - S(16), nameH);
+            var subRect = new Rectangle(e.Bounds.X + S(12), top + nameH, e.Bounds.Width - S(16), subH);
             string name = string.IsNullOrWhiteSpace(m.Name) ? "(no name)" : m.Name;
             TextRenderer.DrawText(e.Graphics, name, Theme.BodyBold, nameRect, m.Enabled ? Theme.Text : Theme.Dim, TextFormatFlags.EndEllipsis | TextFormatFlags.Left);
             string sub = m.IsComplete
@@ -346,7 +358,7 @@ namespace AutoClicker
             int i = _list.SelectedIndex;
             if (i < 0) return;
             var m = _settings.Macros[i];
-            var answer = MessageBox.Show(this, "Delete \"" + m.Name + "\"?", "AutoClicker", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            var answer = MessageBox.Show(this, "Delete \"" + m.Name + "\"?", AppInfo.Name, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (answer != DialogResult.Yes) return;
             _settings.Macros.RemoveAt(i);
             LoadList(i);
@@ -500,7 +512,7 @@ namespace AutoClicker
             _masterButton.Primary = on;
             _masterButton.Invalidate();
             _trayToggle.Checked = on;
-            _tray.Text = on ? "AutoClicker (on)" : "AutoClicker (off)";
+            _tray.Text = on ? AppInfo.Name + " (on)" : AppInfo.Name + " (off)";
             UpdateStatus();
         }
 
@@ -534,7 +546,7 @@ namespace AutoClicker
                 if (!_trayTipShown)
                 {
                     _trayTipShown = true;
-                    _tray.ShowBalloonTip(3000, "AutoClicker is still running",
+                    _tray.ShowBalloonTip(3000, AppInfo.Name + " is still running",
                         "Your macros keep working. Right-click the tray icon to turn them off or exit.", ToolTipIcon.Info);
                 }
                 return;

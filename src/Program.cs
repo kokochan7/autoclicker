@@ -10,11 +10,11 @@ namespace AutoClicker
         private static void Main(string[] args)
         {
             bool createdNew;
-            using (var mutex = new Mutex(true, @"Local\AutoClicker.SingleInstance", out createdNew))
+            using (var mutex = new Mutex(true, @"Local\Curad.SingleInstance", out createdNew))
             {
                 if (!createdNew)
                 {
-                    MessageBox.Show("AutoClicker is already running. Look for its icon in the system tray.", "AutoClicker",
+                    MessageBox.Show(AppInfo.Name + " is already running. Look for its icon in the system tray.", AppInfo.Name,
                         MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
@@ -28,7 +28,7 @@ namespace AutoClicker
                     Application.SetCompatibleTextRenderingDefault(false);
 
                     string path = AppSettings.DefaultPath;
-                    var settings = AppSettings.Load(path);
+                    var settings = AppSettings.LoadDefault();
                     if (settings.Macros.Count == 0)
                         settings.Macros.Add(new Macro { Name = "Auto repeat", Mode = PlaybackMode.Toggle, DelayMs = 200 });
 
@@ -37,7 +37,7 @@ namespace AutoClicker
                 }
                 catch (Exception ex)
                 {
-                    MessageBox.Show("AutoClicker hit an error and has to close:\n\n" + ex.Message, "AutoClicker",
+                    MessageBox.Show(AppInfo.Name + " hit an error and has to close:\n\n" + ex.Message, AppInfo.Name,
                         MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
                 finally
