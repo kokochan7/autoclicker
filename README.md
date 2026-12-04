@@ -13,7 +13,7 @@ It is one small (under 100 KB) `.exe` with nothing to install. It uses .NET Fram
 5. Choose a **Playback option** and set **Delay between presses (ms)**.
 6. Press the master key to start every macro in the profile. Press it again to stop them all.
 
-Changes save automatically. Closing the window keeps the app running in the system tray; right-click the tray icon to turn macros off or exit. The **MACROS ON / OFF** button turns every macro off at once, and the master keys go back to normal.
+Changes save automatically. Closing the window keeps the app running in the system tray (or exits it, if you choose that in **Settings**); right-click the tray icon to turn macros off or exit. The **MACROS ON / OFF** button turns every macro off at once, and the master keys go back to normal.
 
 ## Playback options
 
@@ -28,6 +28,21 @@ Changes save automatically. Closing the window keeps the app running in the syst
 **Hold each press (ms)** is how long each key stays down. Some games miss presses shorter than about 15 to 30 ms. It is always kept shorter than the delay.
 
 The master key never reaches the game while it is in use, so pick a key the game doesn't need.
+
+## Settings
+
+The **Settings** button (top right, also in the tray menu) holds app-wide options. Changes apply straight away.
+
+| Setting | What it does |
+| --- | --- |
+| When I close the window | **Keep Curad running in the tray** (macros keep working) or **Exit Curad completely**. |
+| Start Curad when Windows starts | Starts it hidden in the tray when you sign in. |
+| Start hidden in the tray when I open it myself too | Opens to the tray instead of the window. |
+| Beep when a master key switches a profile | Turns every profile's beep off at once. |
+| Show the on-screen ON/OFF bars | Hides every profile's bar at once. |
+| New image macros | The match % and check interval a macro gets when you switch it to an image trigger. |
+
+**Open settings folder** opens `%APPDATA%\Curad` (settings and pictures, handy for a backup). **Reset these settings** puts these options back to their defaults and turns off starting with Windows; your profiles and macros are kept.
 
 ## Profiles
 

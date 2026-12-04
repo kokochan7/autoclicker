@@ -26,7 +26,7 @@ namespace AutoClicker
         private readonly ScreenWatcher _watcher;
 
         // Header and list
-        private FlatButton _masterButton;
+        private FlatButton _masterButton, _settingsButton;
         private ListBox _list;
         private FlatButton _newButton, _duplicateButton, _deleteButton;
 
@@ -207,7 +207,18 @@ namespace AutoClicker
             header.Controls.Add(title);
             header.Controls.Add(subtitle);
             header.Controls.Add(_masterButton);
-            header.Resize += (s, e) => _masterButton.Left = header.ClientSize.Width - S(20) - _masterButton.Width;
+            _settingsButton = Theme.MakeButton("Settings");
+            _settingsButton.FitWidth("Settings");
+            _settingsButton.Height = _masterButton.Height;
+            _settingsButton.Top = _masterButton.Top;
+            _settingsButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _settingsButton.Click += (s, e) => OpenSettings();
+            header.Controls.Add(_settingsButton);
+            header.Resize += (s, e) =>
+            {
+                _masterButton.Left = header.ClientSize.Width - S(20) - _masterButton.Width;
+                _settingsButton.Left = _masterButton.Left - S(10) - _settingsButton.Width;
+            };
 
             // Footer
             var footer = new Panel { Dock = DockStyle.Bottom, Height = S(30), BackColor = Theme.Panel, Padding = new Padding(S(20), 0, S(20), 0) };
@@ -598,8 +609,9 @@ namespace AutoClicker
             var menu = new ContextMenuStrip { BackColor = Theme.Panel, ForeColor = Theme.Text, ShowImageMargin = false };
             var open = new ToolStripMenuItem("Open " + AppInfo.Name, null, (s, e) => ShowFromTray());
             _trayToggle = new ToolStripMenuItem("Macros on", null, (s, e) => SetMaster(!_engine.On));
+            var settings = new ToolStripMenuItem("Settings...", null, (s, e) => OpenSettings());
             var exit = new ToolStripMenuItem("Exit", null, (s, e) => ExitApp());
-            menu.Items.AddRange(new ToolStripItem[] { open, _trayToggle, new ToolStripSeparator(), exit });
+            menu.Items.AddRange(new ToolStripItem[] { open, _trayToggle, settings, new ToolStripSeparator(), exit });
 
             _tray = new NotifyIcon
             {
@@ -759,11 +771,21 @@ namespace AutoClicker
                 m.Source = source;
                 // "Press once each time it shows up" is what an image trigger is usually for.
                 if (source == TriggerSource.Image && m.Mode == PlaybackMode.Toggle)
-                {
                     m.Mode = PlaybackMode.PlayOnce;
-                    _loading = true;
-                    try { _mode.SelectedIndex = (int)m.Mode; } finally { _loading = false; }
+                // A macro becoming an image macro for the first time takes the defaults from Settings.
+                if (source == TriggerSource.Image && string.IsNullOrEmpty(m.ImagePath))
+                {
+                    m.MatchPercent = _settings.DefaultMatchPercent;
+                    m.ScanMs = _settings.DefaultScanMs;
                 }
+                _loading = true;
+                try
+                {
+                    _mode.SelectedIndex = (int)m.Mode;
+                    _match.Value = m.MatchPercent;
+                    _scan.Value = m.ScanMs;
+                }
+                finally { _loading = false; }
             }
             m.MatchPercent = (int)_match.Value;
             m.ScanMs = (int)_scan.Value;
@@ -1166,8 +1188,12 @@ namespace AutoClicker
                 _toggleButton.Text = p.ToggleKey == 0 ? "Click, then press a key or mouse button" : KeyNames.Name(p.ToggleKey);
             _toggleClearButton.Enabled = p.ToggleKey != 0;
             _beep.Visible = p.ToggleKey != 0;
+            _beep.Enabled = _settings.Beeps;
+            _beep.Text = _settings.Beeps ? "Beep when the master key switches it on or off" : "Beep when the master key switches it (beeps are off in Settings)";
+            _showBar.Enabled = _settings.ShowBars;
+            _showBar.Text = _settings.ShowBars ? "Show an ON/OFF bar on screen (drag it to move it)" : "Show an ON/OFF bar on screen (bars are off in Settings)";
             SetRowVisible(_barLabel, _barRow, p.ToggleKey != 0);
-            _barLocked.Enabled = p.ShowBar;
+            _barLocked.Enabled = p.ShowBar && _settings.ShowBars;
 
             int keyMacros = p.Macros.Count(m => m.Source == TriggerSource.Key);
             int imageMacros = p.Macros.Count(m => m.Source == TriggerSource.Image);
@@ -1207,7 +1233,7 @@ namespace AutoClicker
             var p = _settings.Profiles.Find(x => x.Id == id);
             if (p == null) return;
             p.Enabled = on;
-            if (p.Beep)
+            if (p.Beep && _settings.Beeps)
                 System.Threading.ThreadPool.QueueUserWorkItem(_ => { try { Console.Beep(on ? 1320 : 660, 90); } catch { } });
             if (p == CurrentProfile)
             {
@@ -1324,7 +1350,7 @@ namespace AutoClicker
             for (int i = 0; i < _settings.Profiles.Count; i++)
             {
                 var p = _settings.Profiles[i];
-                if (!p.ShowBar || p.ToggleKey == 0) continue;
+                if (!_settings.ShowBars || !p.ShowBar || p.ToggleKey == 0) continue;
                 keep.Add(p.Id);
                 StatusBar bar;
                 if (!_bars.TryGetValue(p.Id, out bar))
@@ -1419,6 +1445,8 @@ namespace AutoClicker
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            if (!_exiting && e.CloseReason == CloseReason.UserClosing && !_settings.CloseToTray)
+                _exiting = true; // Settings: closing the window exits Curad completely
             if (!_exiting && e.CloseReason == CloseReason.UserClosing)
             {
                 // The X button hides to the tray so macros keep working.
@@ -1434,6 +1462,23 @@ namespace AutoClicker
                 return;
             }
             base.OnFormClosing(e);
+        }
+
+        private SettingsForm _settingsForm;
+
+        private void OpenSettings()
+        {
+            if (_settingsForm != null && !_settingsForm.IsDisposed) { _settingsForm.Activate(); return; }
+            ShowFromTray();
+            _settingsForm = new SettingsForm(_settings, Path.GetDirectoryName(_settingsPath), () =>
+            {
+                RefreshBars();
+                RefreshProfileText();
+                ScheduleSave();
+            });
+            _settingsForm.ShowDialog(this);
+            _settingsForm.Dispose();
+            _settingsForm = null;
         }
 
         private void ExitApp()

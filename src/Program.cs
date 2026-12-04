@@ -64,7 +64,8 @@ namespace AutoClicker
                     if (settings.AllMacros.Count == 0)
                         settings.Profiles[0].Macros.Add(new Macro { Name = "Auto repeat", Mode = PlaybackMode.Toggle, DelayMs = 200 });
 
-                    bool startHidden = Array.Exists(args, a => string.Equals(a, "--tray", StringComparison.OrdinalIgnoreCase));
+                    StartWithWindows.FixPath(); // keeps "start with Windows" working if the exe was moved
+                    bool startHidden = settings.StartInTray || Array.Exists(args, a => string.Equals(a, "--tray", StringComparison.OrdinalIgnoreCase));
                     Application.Run(new MainForm(settings, path, startHidden));
                 }
                 catch (Exception ex)
