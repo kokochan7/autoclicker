@@ -18,6 +18,41 @@ namespace AutoClicker
         public bool MacrosOn = true;
         public List<Profile> Profiles = new List<Profile>();
 
+        // App-wide options (the Settings window).
+
+        /// <summary>The window's X button hides Curad to the tray (true) or exits it completely (false).</summary>
+        public bool CloseToTray = true;
+
+        /// <summary>Start hidden in the tray, even without --tray.</summary>
+        public bool StartInTray;
+
+        /// <summary>Master switch for the profiles' master-key beeps.</summary>
+        public bool Beeps = true;
+
+        /// <summary>Master switch for the profiles' on-screen ON/OFF bars.</summary>
+        public bool ShowBars = true;
+
+        /// <summary>What a macro gets when it is switched to an image trigger.</summary>
+        public int DefaultMatchPercent = 90, DefaultScanMs = 200;
+
+        /// <summary>Puts the app-wide options back to how a new install has them (profiles and macros are kept).</summary>
+        public void ResetOptions()
+        {
+            var d = new AppSettings();
+            CloseToTray = d.CloseToTray;
+            StartInTray = d.StartInTray;
+            Beeps = d.Beeps;
+            ShowBars = d.ShowBars;
+            DefaultMatchPercent = d.DefaultMatchPercent;
+            DefaultScanMs = d.DefaultScanMs;
+        }
+
+        private void NormalizeOptions()
+        {
+            DefaultMatchPercent = Math.Max(Macro.MinMatchPercent, Math.Min(Macro.MaxMatchPercent, DefaultMatchPercent));
+            DefaultScanMs = Math.Max(Macro.MinScanMs, Math.Min(Macro.MaxScanMs, DefaultScanMs));
+        }
+
         /// <summary>Every macro of every profile, in order.</summary>
         public List<Macro> AllMacros => Profiles.SelectMany(p => p.Macros).ToList();
 
@@ -83,6 +118,12 @@ namespace AutoClicker
             sb.AppendLine("# " + AppInfo.Name + " settings");
             sb.AppendLine("[app]");
             sb.AppendLine("macros_on=" + (MacrosOn ? "true" : "false"));
+            sb.AppendLine("close_to_tray=" + (CloseToTray ? "true" : "false"));
+            sb.AppendLine("start_in_tray=" + (StartInTray ? "true" : "false"));
+            sb.AppendLine("beeps=" + (Beeps ? "true" : "false"));
+            sb.AppendLine("status_bars=" + (ShowBars ? "true" : "false"));
+            sb.AppendLine("default_match_percent=" + DefaultMatchPercent.ToString(CultureInfo.InvariantCulture));
+            sb.AppendLine("default_scan_ms=" + DefaultScanMs.ToString(CultureInfo.InvariantCulture));
             foreach (var p in Profiles)
             {
                 sb.AppendLine();
@@ -158,7 +199,16 @@ namespace AutoClicker
 
                 if (section == "app")
                 {
-                    if (key == "macros_on") s.MacrosOn = ParseBool(val, true);
+                    switch (key)
+                    {
+                        case "macros_on": s.MacrosOn = ParseBool(val, true); break;
+                        case "close_to_tray": s.CloseToTray = ParseBool(val, true); break;
+                        case "start_in_tray": s.StartInTray = ParseBool(val, false); break;
+                        case "beeps": s.Beeps = ParseBool(val, true); break;
+                        case "status_bars": s.ShowBars = ParseBool(val, true); break;
+                        case "default_match_percent": s.DefaultMatchPercent = ParseInt(val, 90); break;
+                        case "default_scan_ms": s.DefaultScanMs = ParseInt(val, 200); break;
+                    }
                 }
                 else if (section == "profile" && prof != null)
                 {
@@ -238,6 +288,7 @@ namespace AutoClicker
             MoveTriggersToMasterKeys(s.Profiles);
             s.EnsureProfile();
             foreach (var p in s.Profiles) p.Normalize();
+            s.NormalizeOptions();
             return s;
         }
 

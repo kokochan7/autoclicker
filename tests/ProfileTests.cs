@@ -299,4 +299,37 @@ public class ProfileTests
         // Files from before the bar existed show it.
         Assert.True(AppSettings.Parse("[profile]\nname=x\ntoggle_key=5\n").Profiles[0].ShowBar);
     }
+
+    [Fact]
+    public void AppOptions_RoundTrip_Defaults_AndReset()
+    {
+        var fresh = AppSettings.Parse("[app]\nmacros_on=true\n");
+        Assert.True(fresh.CloseToTray);
+        Assert.False(fresh.StartInTray);
+        Assert.True(fresh.Beeps);
+        Assert.True(fresh.ShowBars);
+        Assert.Equal(90, fresh.DefaultMatchPercent);
+        Assert.Equal(200, fresh.DefaultScanMs);
+
+        var s = new AppSettings { CloseToTray = false, StartInTray = true, Beeps = false, ShowBars = false, DefaultMatchPercent = 82, DefaultScanMs = 120 };
+        s.EnsureProfile();
+        var back = AppSettings.Parse(s.Serialize());
+        Assert.False(back.CloseToTray);
+        Assert.True(back.StartInTray);
+        Assert.False(back.Beeps);
+        Assert.False(back.ShowBars);
+        Assert.Equal(82, back.DefaultMatchPercent);
+        Assert.Equal(120, back.DefaultScanMs);
+
+        back.ResetOptions();
+        Assert.True(back.CloseToTray);
+        Assert.False(back.StartInTray);
+        Assert.True(back.Beeps);
+        Assert.Equal(90, back.DefaultMatchPercent);
+        Assert.Single(back.Profiles); // profiles and macros are kept
+
+        var clamped = AppSettings.Parse("[app]\ndefault_match_percent=5\ndefault_scan_ms=999999\n");
+        Assert.Equal(Macro.MinMatchPercent, clamped.DefaultMatchPercent);
+        Assert.Equal(Macro.MaxScanMs, clamped.DefaultScanMs);
+    }
 }
