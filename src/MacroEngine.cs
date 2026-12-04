@@ -267,7 +267,7 @@ namespace AutoClicker
         }
     }
 
-    /// <summary>The live on/off state of one profile. Flipped by its on/off key on the hook thread.</summary>
+    /// <summary>The live on/off state of one profile. Flipped by its master key on the hook thread.</summary>
     public sealed class ProfileSwitch
     {
         public readonly string Id, AppName;
@@ -288,12 +288,12 @@ namespace AutoClicker
     {
         private volatile Dictionary<string, ProfileSwitch> _profiles = new Dictionary<string, ProfileSwitch>();
 
-        /// <summary>A profile was switched by its on/off key (raised on the hook thread): profile id, now on.</summary>
+        /// <summary>A profile was switched by its master key (raised on the hook thread): profile id, now on.</summary>
         public event Action<string, bool> ProfileToggled;
 
         /// <summary>
         /// Sets the profiles and all their macros. A profile that already existed keeps its live on/off state
-        /// (the on/off key may have flipped it since the list was last saved); a new one starts as saved.
+        /// (the master key may have flipped it since the list was last saved); a new one starts as saved.
         /// </summary>
         public void SetProfiles(IEnumerable<Profile> profiles)
         {
@@ -333,7 +333,7 @@ namespace AutoClicker
             PlayingChanged?.Invoke();
         }
 
-        /// <summary>The on/off keys: flips every profile using this key whose app is in front. True if any flipped.</summary>
+        /// <summary>The master keys: flips every profile using this key whose app is in front. True if any flipped.</summary>
         private bool ToggleProfiles(int vk)
         {
             bool any = false;
@@ -494,9 +494,9 @@ namespace AutoClicker
             }
             if (!_on) return false;
 
-            // A profile's on/off key can also be the trigger of macros in it, which makes it one key for
-            // everything: a press that switches the profile on also starts those macros, and the press that
-            // switches it off stops everything. The profile is flipped first, so the macros below see its new state.
+            // A profile's master key is also the trigger of every key macro in it: the press that switches the
+            // profile on starts them, and the press that switches it off stops everything. The profile is flipped
+            // first, so the macros below see its new state.
             if (ToggleProfiles(vk))
             {
                 Dispatch(vk, true);

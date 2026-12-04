@@ -209,7 +209,7 @@ namespace AutoClicker
                 Entry e;
                 if (!_entries.TryGetValue(r, out e)) { e = new Entry(); _entries[r] = e; }
 
-                // Profile switched off with its on/off key: no checks at all. Forget what was seen, so switching
+                // Profile switched off with its master key: no checks at all. Forget what was seen, so switching
                 // it back on presses for an icon that is already showing.
                 if (!_engine.ProfileOn(m.ProfileId))
                 {
