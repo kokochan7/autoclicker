@@ -656,6 +656,8 @@ namespace AutoClicker
                 sub = m.IsComplete
                     ? KeyNames.Name(m.TriggerKey) + "  >  " + KeyNames.Name(m.OutputKey) + "  every " + m.DelayMs + " ms"
                     : "Keys not set yet";
+            if (m.Source == TriggerSource.Key && m.TriggerKey != 0 && CurrentProfile != null && m.TriggerKey == CurrentProfile.ToggleKey)
+                sub += "  ·  on/off key";
             if (!m.Enabled) sub = "Off  ·  " + sub;
             TextRenderer.DrawText(e.Graphics, sub, Theme.Small, subRect, Theme.Dim, TextFormatFlags.EndEllipsis | TextFormatFlags.Left);
         }
@@ -761,6 +763,7 @@ namespace AutoClicker
             m.DelayMs = (int)_delay.Value;
             m.HoldMs = (int)_hold.Value;
             m.BlockTrigger = _block.Checked;
+            RefreshProfileText();
             RefreshEditorText();
             _list.Invalidate();
             ScheduleSave();
@@ -819,11 +822,15 @@ namespace AutoClicker
             var warnings = new List<string>();
             if (image && !string.IsNullOrEmpty(m.ImagePath) && !File.Exists(m.ImagePath)) warnings.Add("The image file is missing. Capture or load it again.");
             if (m.HoldMs >= m.DelayMs) warnings.Add("Hold time is as long as the delay, so each press is shortened to " + m.EffectiveHoldMs + " ms.");
-            foreach (var other in _settings.AllMacros)
-                if (!image && other != m && other.Source == TriggerSource.Key && other.Enabled && m.Enabled && other.TriggerKey != 0 && other.TriggerKey == m.TriggerKey && AppsOverlap(m.AppName, other.AppName))
-                { warnings.Add("\"" + other.Name + "\" uses the same trigger key, so both will play."); break; }
-            if (!image && m.TriggerKey != 0 && CurrentProfile != null && CurrentProfile.ToggleKey == m.TriggerKey)
-                warnings.Add("This trigger key is also the profile's on/off key, so it only switches the profile and never plays this macro.");
+            bool masterKey = !image && m.TriggerKey != 0 && CurrentProfile != null && CurrentProfile.ToggleKey == m.TriggerKey;
+            if (masterKey)
+                _modeHelp.Text += "\n\n" + trig + " is also this profile's on/off key, so it works as one key for everything: " +
+                    "the press that switches the profile on also starts this macro, and the press that switches it off stops everything.";
+            // Sharing the profile's on/off key is on purpose (one key for everything), so it isn't warned about.
+            if (!masterKey)
+                foreach (var other in _settings.AllMacros)
+                    if (!image && other != m && other.Source == TriggerSource.Key && other.Enabled && m.Enabled && other.TriggerKey != 0 && other.TriggerKey == m.TriggerKey && AppsOverlap(m.AppName, other.AppName))
+                    { warnings.Add("\"" + other.Name + "\" uses the same trigger key, so both will play."); break; }
             _warning.Text = string.Join("\n", warnings);
             _warning.Visible = warnings.Count > 0;
         }
@@ -1157,8 +1164,18 @@ namespace AutoClicker
             string macros = n == 1 ? "its 1 macro" : "all " + n + " of its macros";
             var help = new List<string>();
             if (p.ToggleKey != 0)
-                help.Add("Press " + KeyNames.Name(p.ToggleKey) + (p.HasApp ? " while " + p.AppName + " is in front" : " in any app") +
+            {
+                string key = KeyNames.Name(p.ToggleKey);
+                help.Add("Press " + key + (p.HasApp ? " while " + p.AppName + " is in front" : " in any app") +
                          " to switch this profile and " + macros + " on or off, image checks included. The key itself doesn't reach the app.");
+                var started = p.Macros.FindAll(m => m.Source == TriggerSource.Key && m.Enabled && m.TriggerKey == p.ToggleKey);
+                if (started.Count > 0)
+                    help.Add("It's also the trigger key of " + string.Join(", ", started.ConvertAll(m => "\"" + m.Name + "\"")) +
+                             ", so the press that switches the profile on starts " + (started.Count == 1 ? "it" : "them") +
+                             " too, and the next press switches everything off.");
+                else if (p.Macros.Exists(m => m.Source == TriggerSource.Key))
+                    help.Add("To start a key macro with the same press, set its trigger key to " + key + " too.");
+            }
             else
                 help.Add("Set an on/off key to switch this profile and " + macros + " on or off with one press.");
             help.Add(p.HasApp
@@ -1172,9 +1189,6 @@ namespace AutoClicker
                 foreach (var other in _settings.Profiles)
                     if (other != p && other.ToggleKey == p.ToggleKey && AppsOverlap(other.AppName, p.AppName))
                     { warnings.Add("\"" + ProfileLabel(other) + "\" uses the same on/off key, so both switch together."); break; }
-                foreach (var m in p.Macros)
-                    if (m.Source == TriggerSource.Key && m.TriggerKey == p.ToggleKey)
-                    { warnings.Add("\"" + m.Name + "\" uses this key as its trigger, so that macro never plays. Pick another key for one of them."); break; }
             }
             _profileWarning.Text = string.Join("\n", warnings);
             _profileWarning.Visible = warnings.Count > 0;

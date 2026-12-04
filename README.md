@@ -36,6 +36,7 @@ Everything set on a profile applies to all of its macros:
 
 - **Only in app**: the macros only work while that app is in front. Open the list and pick the game from the running apps, or click **Pick by clicking its window** and then click the game window. **Any app (whole PC)** means they work everywhere.
 - **On/off key**: one key or mouse button that switches the whole profile on or off, image checks included. It only works while the profile's app is in front (or anywhere, for an "any app" profile), and the key itself doesn't reach the game. A short beep tells you which way it went (high = on, low = off); untick **Beep** to turn that off. **None** removes the key.
+- **One key for everything**: give a key macro the same trigger key as the profile's on/off key. Then one press switches the profile on (image checks start) and starts that macro, and the next press switches the profile off and stops everything. Several macros can share it.
 - **Profile is on**: the same switch, by hand. The state is remembered after a restart.
 
 While the profile's app isn't in front:

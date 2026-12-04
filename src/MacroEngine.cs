@@ -494,9 +494,12 @@ namespace AutoClicker
             }
             if (!_on) return false;
 
-            // A profile's on/off key does only that: it never also triggers a macro.
+            // A profile's on/off key can also be the trigger of macros in it, which makes it one key for
+            // everything: a press that switches the profile on also starts those macros, and the press that
+            // switches it off stops everything. The profile is flipped first, so the macros below see its new state.
             if (ToggleProfiles(vk))
             {
+                Dispatch(vk, true);
                 _blockedDown.Add(vk);
                 return true;
             }
