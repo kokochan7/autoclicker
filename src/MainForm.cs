@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
 using System.Windows.Forms;
 
 namespace AutoClicker
@@ -13,6 +15,7 @@ namespace AutoClicker
         private readonly string _settingsPath;
         private readonly MacroEngine _engine;
         private readonly InputHook _hook;
+        private readonly ScreenWatcher _watcher;
 
         // Header and list
         private FlatButton _masterButton;
@@ -29,6 +32,15 @@ namespace AutoClicker
         private NumericUpDown _repeat, _delay, _hold;
         private Label _repeatLabel, _modeHelp, _warning;
         private CheckBox _block;
+        private Label _triggerLabel, _outputLabel;
+
+        // Image trigger
+        private DarkCombo _source;
+        private PictureBox _preview;
+        private FlowLayoutPanel _imageRow, _areaRow;
+        private FlatButton _captureButton, _loadButton, _pickAreaButton, _clearAreaButton;
+        private NumericUpDown _match, _scan;
+        private Label _imageLabel, _matchLabel, _scanLabel, _areaLabel, _liveLabel, _areaText, _imageStatus;
 
         // Footer and tray
         private Label _status;
@@ -62,6 +74,7 @@ namespace AutoClicker
             _engine = new MacroEngine(new InputSender());
             _engine.On = settings.MacrosOn;
             _engine.SetMacros(settings.Macros);
+            _watcher = new ScreenWatcher(_engine);
 
             BuildUi();
             BuildTray();
@@ -69,11 +82,16 @@ namespace AutoClicker
             UpdateMaster();
 
             _saveTimer.Tick += (s, e) => { _saveTimer.Stop(); ApplyAndSave(); };
-            _statusTimer.Tick += (s, e) => UpdateStatus();
+            _statusTimer.Tick += (s, e) => { UpdateStatus(); UpdateImageStatus(); };
             _statusTimer.Start();
 
             _hook = new InputHook(OnInput);
             _hook.Start();
+            _watcher.Start();
+
+            Move += (s, e) => TrackOwnWindow();
+            Resize += (s, e) => TrackOwnWindow();
+            VisibleChanged += (s, e) => TrackOwnWindow();
 
             _startHidden = startHidden;
         }
@@ -219,15 +237,22 @@ namespace AutoClicker
             _enabled.CheckedChanged += (s, e) => Changed();
             AddRow(grid, "", _enabled);
 
+            _source = new DarkCombo { Width = S(300) };
+            _source.Items.AddRange(new object[] { "A key or mouse button is pressed", "An image appears on screen" });
+            _source.SelectedIndexChanged += (s, e) => Changed();
+            AddRow(grid, "Start when", _source);
+
             _triggerButton = Theme.MakeButton("");
             _triggerButton.Width = S(300);
             _triggerButton.Click += (s, e) => BeginCapture(CaptureTarget.Trigger);
-            AddRow(grid, "Trigger key", _triggerButton);
+            _triggerLabel = AddRow(grid, "Trigger key", _triggerButton);
+
+            BuildImageRows(grid);
 
             _outputButton = Theme.MakeButton("");
             _outputButton.Width = S(300);
             _outputButton.Click += (s, e) => BeginCapture(CaptureTarget.Output);
-            AddRow(grid, "Key to repeat", _outputButton);
+            _outputLabel = AddRow(grid, "Key to repeat", _outputButton);
 
             _mode = new DarkCombo { Width = S(300) };
             _mode.Items.AddRange(ModeNames);
@@ -266,6 +291,58 @@ namespace AutoClicker
             Controls.Add(left);
             Controls.Add(footer);
             Controls.Add(header);
+        }
+
+        private void BuildImageRows(TableLayoutPanel grid)
+        {
+            _preview = new PictureBox
+            {
+                Width = S(64), Height = S(64),
+                SizeMode = PictureBoxSizeMode.Zoom,
+                BackColor = Theme.Field,
+                Margin = new Padding(0, S(3), S(10), S(3)),
+            };
+            _captureButton = Theme.MakeButton("Capture from screen", true);
+            _captureButton.FitWidth("Capture from screen");
+            _captureButton.Click += (s, e) => CaptureImage();
+            _loadButton = Theme.MakeButton("Load image file...");
+            _loadButton.FitWidth("Load image file...");
+            _loadButton.Click += (s, e) => LoadImageFile();
+            int bw = Math.Max(_captureButton.Width, _loadButton.Width);
+            _captureButton.Width = _loadButton.Width = bw;
+            var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty, BackColor = Theme.Panel };
+            buttons.Controls.Add(_captureButton);
+            buttons.Controls.Add(_loadButton);
+            _imageRow = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty, BackColor = Theme.Panel };
+            _imageRow.Controls.Add(_preview);
+            _imageRow.Controls.Add(buttons);
+            _imageLabel = AddRow(grid, "Image to watch for", _imageRow);
+
+            _match = Theme.MakeNumber(Macro.MinMatchPercent, Macro.MaxMatchPercent);
+            _match.ValueChanged += (s, e) => Changed();
+            _matchLabel = AddRow(grid, "Match needed (%)", _match);
+
+            _scan = Theme.MakeNumber(Macro.MinScanMs, Macro.MaxScanMs);
+            _scan.ValueChanged += (s, e) => Changed();
+            _scanLabel = AddRow(grid, "Check screen every (ms)", _scan);
+
+            _areaText = new Label { AutoSize = true, Font = Theme.Body, ForeColor = Theme.Text, Margin = new Padding(0, S(6), S(6), S(2)) };
+            _pickAreaButton = Theme.MakeButton("Pick area");
+            _pickAreaButton.FitWidth("Pick area");
+            _pickAreaButton.Click += (s, e) => PickArea();
+            _clearAreaButton = Theme.MakeButton("Whole screen");
+            _clearAreaButton.FitWidth("Whole screen");
+            _clearAreaButton.Click += (s, e) => { var m = Selected; if (m == null) return; m.AreaX = m.AreaY = m.AreaWidth = m.AreaHeight = 0; AfterImageEdit(); };
+            var areaButtons = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty, BackColor = Theme.Panel };
+            areaButtons.Controls.Add(_pickAreaButton);
+            areaButtons.Controls.Add(_clearAreaButton);
+            _areaRow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty, BackColor = Theme.Panel };
+            _areaRow.Controls.Add(_areaText);
+            _areaRow.Controls.Add(areaButtons);
+            _areaLabel = AddRow(grid, "Where to look", _areaRow);
+
+            _imageStatus = new Label { AutoSize = true, MaximumSize = new Size(S(320), 0), Font = Theme.Body, ForeColor = Theme.Good, Margin = new Padding(0, S(6), S(6), S(6)) };
+            _liveLabel = AddRow(grid, "Live", _imageStatus);
         }
 
         private static int S(int px) => Theme.S(px);
@@ -327,9 +404,14 @@ namespace AutoClicker
             var subRect = new Rectangle(e.Bounds.X + S(12), top + nameH, e.Bounds.Width - S(16), subH);
             string name = string.IsNullOrWhiteSpace(m.Name) ? "(no name)" : m.Name;
             TextRenderer.DrawText(e.Graphics, name, Theme.BodyBold, nameRect, m.Enabled ? Theme.Text : Theme.Dim, TextFormatFlags.EndEllipsis | TextFormatFlags.Left);
-            string sub = m.IsComplete
-                ? KeyNames.Name(m.TriggerKey) + "  >  " + KeyNames.Name(m.OutputKey) + "  every " + m.DelayMs + " ms"
-                : "Keys not set yet";
+            string sub;
+            if (m.Source == TriggerSource.Image)
+                sub = !m.IsComplete ? "Image or key not set yet"
+                    : "Image  >  " + KeyNames.Name(m.OutputKey) + (m.Mode == PlaybackMode.PlayOnce ? "  once" : "  every " + m.DelayMs + " ms");
+            else
+                sub = m.IsComplete
+                    ? KeyNames.Name(m.TriggerKey) + "  >  " + KeyNames.Name(m.OutputKey) + "  every " + m.DelayMs + " ms"
+                    : "Keys not set yet";
             if (!m.Enabled) sub = "Off  ·  " + sub;
             TextRenderer.DrawText(e.Graphics, sub, Theme.Small, subRect, Theme.Dim, TextFormatFlags.EndEllipsis | TextFormatFlags.Left);
         }
@@ -386,8 +468,12 @@ namespace AutoClicker
                 _delay.Value = m.DelayMs;
                 _hold.Value = m.HoldMs;
                 _block.Checked = m.BlockTrigger;
+                _source.SelectedIndex = (int)m.Source;
+                _match.Value = m.MatchPercent;
+                _scan.Value = m.ScanMs;
             }
             finally { _loading = false; }
+            LoadPreview(m.ImagePath);
             RefreshEditorText();
         }
 
@@ -399,6 +485,20 @@ namespace AutoClicker
             m.Name = _name.Text;
             m.Enabled = _enabled.Checked;
             if (_mode.SelectedIndex >= 0) m.Mode = (PlaybackMode)_mode.SelectedIndex;
+            var source = _source.SelectedIndex == 1 ? TriggerSource.Image : TriggerSource.Key;
+            if (source != m.Source)
+            {
+                m.Source = source;
+                // "Press once each time it shows up" is what an image trigger is usually for.
+                if (source == TriggerSource.Image && m.Mode == PlaybackMode.Toggle)
+                {
+                    m.Mode = PlaybackMode.PlayOnce;
+                    _loading = true;
+                    try { _mode.SelectedIndex = (int)m.Mode; } finally { _loading = false; }
+                }
+            }
+            m.MatchPercent = (int)_match.Value;
+            m.ScanMs = (int)_scan.Value;
             m.RepeatCount = (int)_repeat.Value;
             m.DelayMs = (int)_delay.Value;
             m.HoldMs = (int)_hold.Value;
@@ -417,13 +517,27 @@ namespace AutoClicker
                 _triggerButton.Text = m.TriggerKey == 0 ? "Click, then press a key or mouse button" : KeyNames.Name(m.TriggerKey);
                 _outputButton.Text = m.OutputKey == 0 ? "Click, then press a key or mouse button" : KeyNames.Name(m.OutputKey);
             }
+            bool image = m.Source == TriggerSource.Image;
+            SetRowVisible(_triggerLabel, _triggerButton, !image);
+            SetRowVisible(_imageLabel, _imageRow, image);
+            SetRowVisible(_matchLabel, _match, image);
+            SetRowVisible(_scanLabel, _scan, image);
+            SetRowVisible(_areaLabel, _areaRow, image);
+            SetRowVisible(_liveLabel, _imageStatus, image);
+            _block.Visible = !image;
+            _outputLabel.Text = image && m.Mode == PlaybackMode.PlayOnce ? "Key to press" : "Key to repeat";
+            _areaText.Text = m.HasArea ? "Area " + m.AreaWidth + " × " + m.AreaHeight + " at (" + m.AreaX + ", " + m.AreaY + ")" : "Whole screen (all monitors)";
+            _clearAreaButton.Enabled = m.HasArea;
+            if (image) UpdateImageStatus();
+
             bool usesCount = m.Mode == PlaybackMode.PlayMultipleTimes || m.Mode == PlaybackMode.Queue;
             _repeat.Enabled = usesCount;
             _repeatLabel.ForeColor = usesCount ? Theme.Dim : Theme.Border;
 
             string trig = m.TriggerKey == 0 ? "the trigger" : KeyNames.Name(m.TriggerKey);
             string outKey = m.OutputKey == 0 ? "the key" : KeyNames.Name(m.OutputKey);
-            switch (m.Mode)
+            if (image) _modeHelp.Text = ImageHelp(m, outKey);
+            else switch (m.Mode)
             {
                 case PlaybackMode.PlayOnce:
                     _modeHelp.Text = "Each press of " + trig + " plays " + outKey + " once."; break;
@@ -438,12 +552,181 @@ namespace AutoClicker
             }
 
             var warnings = new List<string>();
+            if (image && !string.IsNullOrEmpty(m.ImagePath) && !File.Exists(m.ImagePath)) warnings.Add("The image file is missing. Capture or load it again.");
             if (m.HoldMs >= m.DelayMs) warnings.Add("Hold time is as long as the delay, so each press is shortened to " + m.EffectiveHoldMs + " ms.");
             foreach (var other in _settings.Macros)
-                if (other != m && other.Enabled && m.Enabled && other.TriggerKey != 0 && other.TriggerKey == m.TriggerKey)
+                if (!image && other != m && other.Source == TriggerSource.Key && other.Enabled && m.Enabled && other.TriggerKey != 0 && other.TriggerKey == m.TriggerKey)
                 { warnings.Add("\"" + other.Name + "\" uses the same trigger key, so both will play."); break; }
             _warning.Text = string.Join("\n", warnings);
             _warning.Visible = warnings.Count > 0;
+        }
+
+        private static void SetRowVisible(Label label, Control control, bool visible)
+        {
+            label.Visible = visible;
+            control.Visible = visible;
+        }
+
+        private static string ImageHelp(Macro m, string outKey)
+        {
+            string text;
+            switch (m.Mode)
+            {
+                case PlaybackMode.PlayOnce:
+                    text = "Each time the image appears on screen, " + outKey + " is pressed once. It won't press again until the image goes away and comes back."; break;
+                case PlaybackMode.PlayMultipleTimes:
+                    text = "Each time the image appears, " + outKey + " is pressed " + m.RepeatCount + " times, " + m.DelayMs + " ms apart."; break;
+                case PlaybackMode.Toggle:
+                    text = "Each time the image appears, repeating " + outKey + " every " + m.DelayMs + " ms starts, or stops if it was already running."; break;
+                case PlaybackMode.WhileHeld:
+                    text = outKey + " repeats every " + m.DelayMs + " ms for as long as the image stays on screen."; break;
+                default:
+                    text = "Each time the image appears, " + m.RepeatCount + " presses of " + outKey + " are added to a queue and played " + m.DelayMs + " ms apart."; break;
+            }
+            return text + "\n\nTip: \"Capture from screen\" grabs the icon at the exact size the game draws it, which matches best. " +
+                   "If the game runs in exclusive fullscreen and nothing is found, switch it to borderless or windowed mode. " +
+                   "Picking a smaller area to look in uses less CPU.";
+        }
+
+        private void UpdateImageStatus()
+        {
+            var m = Selected;
+            if (m == null || m.Source != TriggerSource.Image) return;
+            string s = _watcher.StatusFor(_list.SelectedIndex);
+            if (s == null) s = _engine.On ? "Starting..." : "Not watching: macros are off.";
+            if (_imageStatus.Text != s) _imageStatus.Text = s;
+            _imageStatus.ForeColor = s.StartsWith("Seen") ? Theme.Good : (s.StartsWith("Watching") ? Theme.Text : Theme.Dim);
+        }
+
+        // ───────────────────────────── Image trigger ─────────────────────────────
+
+        private void TrackOwnWindow()
+        {
+            if (_watcher == null) return;
+            _watcher.OwnWindow = Visible && WindowState != FormWindowState.Minimized ? Bounds : Rectangle.Empty;
+        }
+
+        private string ImagesFolder => Path.Combine(Path.GetDirectoryName(_settingsPath), "images");
+
+        private void LoadPreview(string path)
+        {
+            var old = _preview.Image;
+            _preview.Image = null;
+            old?.Dispose();
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+            try
+            {
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (var img = Image.FromStream(fs))
+                    _preview.Image = new Bitmap(img);
+            }
+            catch { }
+        }
+
+        /// <summary>Saves the picture as a PNG in the settings folder and points the macro at it.</summary>
+        private void UseImage(Macro m, Bitmap bmp)
+        {
+            // Check it is usable before saving anything.
+            new MatchTemplate(ScreenWatcher.ToPixels(bmp));
+            Directory.CreateDirectory(ImagesFolder);
+            string path = Path.Combine(ImagesFolder, "image-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + ".png");
+            bmp.Save(path, ImageFormat.Png);
+            string previous = m.ImagePath;
+            m.ImagePath = path;
+            DeleteUnusedImage(previous);
+            LoadPreview(path);
+            AfterImageEdit();
+        }
+
+        /// <summary>Removes an old picture from the images folder once no macro uses it.</summary>
+        private void DeleteUnusedImage(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            try
+            {
+                string full = Path.GetFullPath(path);
+                if (!string.Equals(Path.GetDirectoryName(full), Path.GetFullPath(ImagesFolder), StringComparison.OrdinalIgnoreCase)) return;
+                foreach (var other in _settings.Macros)
+                    if (string.Equals(other.ImagePath, path, StringComparison.OrdinalIgnoreCase)) return;
+                File.Delete(full);
+            }
+            catch { }
+        }
+
+        private void AfterImageEdit()
+        {
+            ScheduleSave();
+            RefreshEditorText();
+            _list.Invalidate();
+        }
+
+        private void CaptureImage()
+        {
+            var m = Selected;
+            if (m == null) return;
+            _engine.StopAll();
+            _watcher.Paused = true;
+            try
+            {
+                Bitmap crop;
+                ScreenPicker.Pick(this, "Drag a box tightly around the icon.", true, out crop);
+                if (crop == null) return;
+                using (crop) UseImage(m, crop);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Couldn't use that picture: " + ex.Message, AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            finally { _watcher.Paused = false; }
+        }
+
+        private void LoadImageFile()
+        {
+            var m = Selected;
+            if (m == null) return;
+            using (var dlg = new OpenFileDialog
+            {
+                Title = "Pick the icon to watch for",
+                Filter = "Images (*.png;*.bmp;*.jpg;*.jpeg;*.gif)|*.png;*.bmp;*.jpg;*.jpeg;*.gif|All files (*.*)|*.*",
+            })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    using (var fs = new FileStream(dlg.FileName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    using (var img = Image.FromStream(fs))
+                    using (var bmp = new Bitmap(img.Width, img.Height, PixelFormat.Format32bppArgb))
+                    {
+                        using (var g = Graphics.FromImage(bmp))
+                        {
+                            g.Clear(Color.Transparent);
+                            g.DrawImage(img, new Rectangle(0, 0, img.Width, img.Height));
+                        }
+                        UseImage(m, bmp);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, "Couldn't use that picture: " + ex.Message, AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
+        }
+
+        private void PickArea()
+        {
+            var m = Selected;
+            if (m == null) return;
+            _engine.StopAll();
+            _watcher.Paused = true;
+            try
+            {
+                Bitmap unused;
+                var r = ScreenPicker.Pick(this, "Drag a box over the part of the screen where the icon shows up.", false, out unused);
+                if (r.IsEmpty) return;
+                m.AreaX = r.X; m.AreaY = r.Y; m.AreaWidth = r.Width; m.AreaHeight = r.Height;
+                AfterImageEdit();
+            }
+            finally { _watcher.Paused = false; }
         }
 
         // ───────────────────────────── Key capture ─────────────────────────────
@@ -565,6 +848,7 @@ namespace AutoClicker
             _saveTimer.Stop();
             _statusTimer.Stop();
             _hook.Dispose();
+            _watcher.Dispose();
             _engine.StopAll();
             _engine.WaitAllIdle(1000);
             ApplyAndSaveQuietly();
