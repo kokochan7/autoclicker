@@ -85,8 +85,14 @@ namespace AutoClicker
         /// </summary>
         public int RepressMs;
 
-        /// <summary>Only work while this app is the active window, by file name like "game.exe". Empty = any app.</summary>
+        /// <summary>
+        /// Only work while this app is the active window, by file name like "game.exe". Empty = any app.
+        /// Comes from the macro's profile (see <see cref="Profile.Sync"/>); it isn't saved per macro.
+        /// </summary>
         public string AppName = "";
+
+        /// <summary>The profile this macro belongs to, for the running session (not saved). Empty = always on.</summary>
+        public string ProfileId = "";
 
         public bool HasApp => !string.IsNullOrEmpty(AppName);
 
@@ -131,7 +137,7 @@ namespace AutoClicker
         public string PlaybackKey() => string.Join("|", new object[]
         {
             Enabled, TriggerKey, OutputKey, DelayMs, HoldMs, Mode, RepeatCount, BlockTrigger, Source, ImagePath,
-            MatchPercent, ScanMs, AreaX, AreaY, AreaWidth, AreaHeight, AppName, RepressMs, Tolerant, AnySize, FastCapture,
+            MatchPercent, ScanMs, AreaX, AreaY, AreaWidth, AreaHeight, AppName, ProfileId, RepressMs, Tolerant, AnySize, FastCapture,
         });
 
         /// <summary>Clamps every number into a safe range.</summary>
@@ -172,6 +178,62 @@ namespace AutoClicker
         }
 
         private static int Clamp(int v, int lo, int hi) => v < lo ? lo : (v > hi ? hi : v);
+    }
+
+    /// <summary>
+    /// A group of macros that share one app and one on/off key. Pressing the key switches every macro in
+    /// the profile on or off at once (image checks included).
+    /// </summary>
+    public sealed class Profile
+    {
+        public string Name = "Default";
+
+        /// <summary>Whether the profile's macros work right now. The on/off key flips it; it is saved.</summary>
+        public bool Enabled = true;
+
+        /// <summary>Every macro in the profile only works while this app is in front. Empty = any app.</summary>
+        public string AppName = "";
+
+        /// <summary>Key or mouse button that switches the whole profile on or off. 0 = none.</summary>
+        public int ToggleKey;
+
+        /// <summary>Beep when the on/off key switches the profile, so you can tell without looking.</summary>
+        public bool Beep = true;
+
+        /// <summary>Identifies the profile for the running session (not saved).</summary>
+        public string Id = Guid.NewGuid().ToString("N");
+
+        public List<Macro> Macros = new List<Macro>();
+
+        public bool HasApp => !string.IsNullOrEmpty(AppName);
+
+        /// <summary>Copies the profile's app and id onto its macros.</summary>
+        public void Sync()
+        {
+            foreach (var m in Macros)
+            {
+                m.AppName = AppName;
+                m.ProfileId = Id;
+            }
+        }
+
+        public void Normalize()
+        {
+            if (Name == null) Name = "";
+            AppName = Macro.CleanApp(AppName);
+            if (ToggleKey == KeyNames.VK_LBUTTON) ToggleKey = 0; // would make the app's own window unclickable
+            if (Macros == null) Macros = new List<Macro>();
+            Sync();
+            foreach (var m in Macros) m.Normalize();
+        }
+
+        /// <summary>A profile name for an app: "game.exe" becomes "game".</summary>
+        public static string NameForApp(string app)
+        {
+            string n = Macro.CleanApp(app);
+            if (n.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) n = n.Substring(0, n.Length - 4);
+            return n.Length > 0 ? n : "Default";
+        }
     }
 
     /// <summary>Readable names for virtual-key codes.</summary>

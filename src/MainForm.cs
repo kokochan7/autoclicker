@@ -9,7 +9,7 @@ namespace AutoClicker
 {
     internal sealed class MainForm : Form
     {
-        private enum CaptureTarget { None, Trigger, Output }
+        private enum CaptureTarget { None, Trigger, Output, Toggle }
 
         private readonly AppSettings _settings;
         private readonly string _settingsPath;
@@ -28,6 +28,18 @@ namespace AutoClicker
         private FlatButton _masterButton;
         private ListBox _list;
         private FlatButton _newButton, _duplicateButton, _deleteButton;
+
+        // Profiles
+        private int _profileIndex;
+        private DarkCombo _profileCombo;
+        private FlatButton _newProfileButton, _deleteProfileButton;
+        private TableLayoutPanel _profileGrid, _macroGrid;
+        private TextBox _profileName;
+        private CheckBox _profileOn, _beep;
+        private FlatButton _toggleButton, _toggleClearButton;
+        private Label _profileHelp, _profileWarning;
+        private DarkCombo _moveProfile;
+        private readonly List<Label> _rowLabels = new List<Label>();
 
         // Editor
         private Panel _editor;
@@ -54,8 +66,6 @@ namespace AutoClicker
         private FlatButton _captureButton, _loadButton, _pickAreaButton, _clearAreaButton;
         private NumericUpDown _match, _scan, _repress;
         private Label _repressLabel;
-        private FlatButton _logButton;
-        private FlowLayoutPanel _liveRow;
         private Label _imageLabel, _matchLabel, _scanLabel, _areaLabel, _liveLabel, _areaText, _imageStatus;
 
         // Footer and tray
@@ -87,18 +97,25 @@ namespace AutoClicker
         {
             _settings = settings;
             _settingsPath = settingsPath;
+            _settings.EnsureProfile();
             _engine = new MacroEngine(_sender, ForegroundApp.Current);
             _engine.On = settings.MacrosOn;
-            _engine.SetMacros(settings.Macros);
+            _engine.SetProfiles(settings.Profiles);
+            _engine.ProfileToggled += (id, on) => BeginInvoke((Action)(() => OnProfileToggled(id, on)));
             _watcher = new ScreenWatcher(_engine);
 
             BuildUi();
             BuildTray();
-            LoadList(0);
+            LoadProfile(0);
             UpdateMaster();
 
             _saveTimer.Tick += (s, e) => { _saveTimer.Stop(); ApplyAndSave(); };
-            _statusTimer.Tick += (s, e) => { UpdateStatus(); UpdateImageStatus(); _watcher.CheckHealth(); CheckHook(); };
+            _statusTimer.Tick += (s, e) =>
+            {
+                // The live match readout is only worked out while it is on screen.
+                _watcher.WantStatus = Visible && WindowState != FormWindowState.Minimized && Selected?.Source == TriggerSource.Image;
+                UpdateStatus(); UpdateImageStatus(); _watcher.CheckHealth(); CheckHook();
+            };
             // Typed numbers count straight away, not only when the box loses focus.
             foreach (var n in new[] { _repeat, _delay, _hold, _match, _scan, _repress }) n.KeyUp += (s, e) => Changed();
             _statusTimer.Start();
@@ -145,7 +162,7 @@ namespace AutoClicker
                     BeginInvoke((Action)(() => EndCapture(0)));
                     return true;
                 }
-                if (target == CaptureTarget.Trigger && vk == KeyNames.VK_LBUTTON) return false; // never a trigger
+                if (target != CaptureTarget.Output && vk == KeyNames.VK_LBUTTON) return false; // never a trigger
                 _capture = CaptureTarget.None;
                 _captureSwallowUp.Add(vk);
                 BeginInvoke((Action)(() => EndCapture(vk, target)));
@@ -220,33 +237,46 @@ namespace AutoClicker
             _deleteButton.Click += (s, e) => DeleteSelected();
             listButtons.Controls.AddRange(new Control[] { _newButton, _duplicateButton, _deleteButton });
             var listSpacer = new Panel { Dock = DockStyle.Top, Height = S(6) };
+
+            // Profile picker above the macro list
+            var profileHeader = Theme.MakeLabel("PROFILE", Theme.Section, Theme.Accent);
+            profileHeader.Dock = DockStyle.Top;
+            var profileSpacer = new Panel { Dock = DockStyle.Top, Height = S(6) };
+            _profileCombo = new DarkCombo { Dock = DockStyle.Top, MaxDropDownItems = 16 };
+            _profileCombo.SelectedIndexChanged += (s, e) => { if (!_loading && _profileCombo.SelectedIndex >= 0) LoadProfile(_profileCombo.SelectedIndex); };
+            var profileButtons = new FlowLayoutPanel { Dock = DockStyle.Top, Padding = new Padding(0, S(6), 0, 0), BackColor = Theme.Back, WrapContents = false };
+            _newProfileButton = Theme.MakeButton("+ Profile"); _newProfileButton.FitWidth("+ Profile");
+            _deleteProfileButton = Theme.MakeButton("Delete profile"); _deleteProfileButton.FitWidth("Delete profile");
+            _newProfileButton.Click += (s, e) => AddProfile();
+            _deleteProfileButton.Click += (s, e) => DeleteProfile();
+            profileButtons.Controls.AddRange(new Control[] { _newProfileButton, _deleteProfileButton });
+            profileButtons.Height = _newProfileButton.Height + S(12);
+            var profileGap = new Panel { Dock = DockStyle.Top, Height = S(14) };
+            left.Width = Math.Max(left.Width, _newProfileButton.Width + _deleteProfileButton.Width + S(20 + 12 + 12));
+
+            // Docked controls stack from the last one added, so these go in bottom-up.
             left.Controls.Add(_list);
             left.Controls.Add(listSpacer);
             left.Controls.Add(listHeader);
+            left.Controls.Add(profileGap);
+            left.Controls.Add(profileButtons);
+            left.Controls.Add(_profileCombo);
+            left.Controls.Add(profileSpacer);
+            left.Controls.Add(profileHeader);
             left.Controls.Add(listButtons);
 
             // Right: editor
             var right = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Back, Padding = new Padding(S(12), S(16), S(20), S(16)) };
             _editor = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Panel, Padding = new Padding(S(20), S(14), S(20), S(14)), AutoScroll = true };
-            _emptyLabel = Theme.MakeLabel("Click \"+ New\" to make your first macro.", Theme.Body, Theme.Dim);
-            _emptyLabel.Location = new Point(S(20), S(20));
+            _emptyLabel = Theme.MakeLabel("This profile has no macros yet. Click \"+ New\" to add one.", Theme.Body, Theme.Dim);
+            _emptyLabel.Dock = DockStyle.Top;
+            _emptyLabel.Padding = new Padding(0, S(8), 0, S(8));
             right.Controls.Add(_editor);
-            right.Controls.Add(_emptyLabel);
 
-            var grid = new TableLayoutPanel
-            {
-                Dock = DockStyle.Top,
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                ColumnCount = 2,
-                BackColor = Theme.Panel,
-            };
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            _profileGrid = MakeGrid("PROFILE");
+            BuildProfileRows(_profileGrid);
 
-            var section = Theme.MakeLabel("MACRO", Theme.Section, Theme.Accent);
-            grid.Controls.Add(section, 0, 0);
-            grid.SetColumnSpan(section, 2);
+            var grid = _macroGrid = MakeGrid("MACRO");
 
             _name = Theme.MakeText();
             _name.Width = S(300);
@@ -257,7 +287,9 @@ namespace AutoClicker
             _enabled.CheckedChanged += (s, e) => Changed();
             AddRow(grid, "", _enabled);
 
-            BuildAppRow(grid);
+            _moveProfile = new DarkCombo { Width = S(300), MaxDropDownItems = 16 };
+            _moveProfile.SelectedIndexChanged += (s, e) => MoveSelectedToProfile();
+            AddRow(grid, "In profile", _moveProfile);
 
             _source = new DarkCombo { Width = S(300) };
             _source.Items.AddRange(new object[] { "A key or mouse button is pressed", "An image appears on screen" });
@@ -307,7 +339,16 @@ namespace AutoClicker
             grid.SetColumnSpan(_warning, 2);
             grid.RowCount++;
 
-            _editor.Controls.Add(grid);
+            // Both sections line up on the same label column.
+            int labelWidth = 0;
+            foreach (var l in _rowLabels) labelWidth = Math.Max(labelWidth, l.PreferredWidth + l.Margin.Horizontal);
+            foreach (var g in new[] { _profileGrid, _macroGrid }) g.ColumnStyles[0] = new ColumnStyle(SizeType.Absolute, labelWidth + S(8));
+
+            // Docked controls stack from the last one added: profile on top, then the macro (or the empty note).
+            _editor.Controls.Add(_emptyLabel);
+            _editor.Controls.Add(_macroGrid);
+            _editor.Controls.Add(new Panel { Dock = DockStyle.Top, Height = S(18), BackColor = Theme.Panel });
+            _editor.Controls.Add(_profileGrid);
 
             Controls.Add(right);
             Controls.Add(left);
@@ -323,11 +364,68 @@ namespace AutoClicker
                 string.IsNullOrEmpty(Name) ? "Any app (whole PC)" : (string.IsNullOrEmpty(Title) ? Name : Name + "  (" + Title + ")");
         }
 
+        private static TableLayoutPanel MakeGrid(string title)
+        {
+            var grid = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 2,
+                BackColor = Theme.Panel,
+            };
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            var section = Theme.MakeLabel(title, Theme.Section, Theme.Accent);
+            grid.Controls.Add(section, 0, 0);
+            grid.SetColumnSpan(section, 2);
+            return grid;
+        }
+
+        private void BuildProfileRows(TableLayoutPanel grid)
+        {
+            _profileName = Theme.MakeText();
+            _profileName.Width = S(300);
+            _profileName.TextChanged += (s, e) => ProfileChanged();
+            AddRow(grid, "Profile name", _profileName);
+
+            _profileOn = Theme.MakeCheck("Profile is on");
+            _profileOn.CheckedChanged += (s, e) => ProfileChanged();
+            AddRow(grid, "", _profileOn);
+
+            BuildAppRow(grid);
+
+            _toggleButton = Theme.MakeButton("");
+            _toggleButton.Width = S(300);
+            _toggleButton.Click += (s, e) => BeginCapture(CaptureTarget.Toggle);
+            _toggleClearButton = Theme.MakeButton("None");
+            _toggleClearButton.FitWidth("None");
+            _toggleClearButton.Click += (s, e) => { var p = CurrentProfile; if (p == null) return; CancelCapture(); p.ToggleKey = 0; AfterProfileEdit(); };
+            var toggleRow = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty, BackColor = Theme.Panel };
+            toggleRow.Controls.Add(_toggleButton);
+            toggleRow.Controls.Add(_toggleClearButton);
+            AddRow(grid, "On/off key", toggleRow);
+
+            _beep = Theme.MakeCheck("Beep when the key switches it on or off");
+            _beep.CheckedChanged += (s, e) => ProfileChanged();
+            AddRow(grid, "", _beep);
+
+            _profileHelp = new Label { AutoSize = true, MaximumSize = new Size(S(480), 0), Font = Theme.Body, ForeColor = Theme.Dim, Margin = new Padding(0, S(10), 0, S(2)) };
+            grid.Controls.Add(_profileHelp, 0, grid.RowCount);
+            grid.SetColumnSpan(_profileHelp, 2);
+            grid.RowCount++;
+
+            _profileWarning = new Label { AutoSize = true, MaximumSize = new Size(S(480), 0), Font = Theme.Body, ForeColor = Theme.Warn, Margin = new Padding(0, S(4), 0, S(2)) };
+            grid.Controls.Add(_profileWarning, 0, grid.RowCount);
+            grid.SetColumnSpan(_profileWarning, 2);
+            grid.RowCount++;
+        }
+
         private void BuildAppRow(TableLayoutPanel grid)
         {
             _app = new DarkCombo { Width = S(300), DropDownWidth = S(460), MaxDropDownItems = 16 };
             _app.DropDown += (s, e) => FillAppList(true);
-            _app.SelectedIndexChanged += (s, e) => Changed();
+            _app.SelectedIndexChanged += (s, e) => ProfileChanged();
             _pickAppButton = Theme.MakeButton("Pick by clicking its window");
             _pickAppButton.Width = S(300);
             _pickAppButton.Click += (s, e) => BeginPickApp();
@@ -338,11 +436,10 @@ namespace AutoClicker
             AddRow(grid, "Only in app", box);
         }
 
-        /// <summary>Fills the app list with running windowed apps, keeping the macro's app even if it isn't running.</summary>
+        /// <summary>Fills the app list with running windowed apps, keeping the profile's app even if it isn't running.</summary>
         private void FillAppList(bool listRunning)
         {
-            var m = Selected;
-            string current = m?.AppName ?? "";
+            string current = CurrentProfile?.AppName ?? "";
             var items = new List<AppItem> { new AppItem { Name = "" } };
             if (listRunning)
             {
@@ -381,7 +478,7 @@ namespace AutoClicker
 
         private void BeginPickApp()
         {
-            if (Selected == null) return;
+            if (CurrentProfile == null) return;
             if (_pickAppTimer.Enabled) { EndPickApp(null); return; }
             _pickAppUntil = DateTime.UtcNow.AddSeconds(15);
             _pickAppButton.Primary = true;
@@ -406,11 +503,11 @@ namespace AutoClicker
             _pickAppButton.Primary = false;
             _pickAppButton.Text = "Pick by clicking its window";
             _pickAppButton.Invalidate();
-            var m = Selected;
-            if (m == null || name == null) return;
-            m.AppName = Macro.CleanApp(name);
+            var p = CurrentProfile;
+            if (p == null || name == null) return;
+            p.AppName = Macro.CleanApp(name);
             FillAppList(false);
-            AfterImageEdit();
+            AfterProfileEdit();
         }
 
         private void BuildImageRows(TableLayoutPanel grid)
@@ -475,22 +572,17 @@ namespace AutoClicker
             _areaLabel = AddRow(grid, "Where to look", _areaRow);
 
             _imageStatus = new Label { AutoSize = true, MaximumSize = new Size(S(320), 0), Font = Theme.Body, ForeColor = Theme.Good, Margin = new Padding(0, S(6), S(6), S(6)) };
-            _logButton = Theme.MakeButton("Open log");
-            _logButton.FitWidth("Open log");
-            _logButton.Click += (s, e) => OpenLog();
-            _liveRow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty, BackColor = Theme.Panel };
-            _liveRow.Controls.Add(_imageStatus);
-            _liveRow.Controls.Add(_logButton);
-            _liveLabel = AddRow(grid, "Live", _liveRow);
+            _liveLabel = AddRow(grid, "Live", _imageStatus);
         }
 
         private static int S(int px) => Theme.S(px);
 
-        private static Label AddRow(TableLayoutPanel grid, string label, Control control)
+        private Label AddRow(TableLayoutPanel grid, string label, Control control)
         {
             int row = grid.RowCount;
             if (row == 0) row = 1; // row 0 holds the section title
             var l = Theme.MakeLabel(label, Theme.Body, Theme.Dim);
+            _rowLabels.Add(l);
             grid.Controls.Add(l, 0, row);
             grid.Controls.Add(control, 1, row);
             grid.RowCount = row + 1;
@@ -517,22 +609,35 @@ namespace AutoClicker
 
         // ───────────────────────────── List ─────────────────────────────
 
-        private Macro Selected => _list.SelectedIndex >= 0 && _list.SelectedIndex < _settings.Macros.Count ? _settings.Macros[_list.SelectedIndex] : null;
+        private Profile CurrentProfile => _profileIndex >= 0 && _profileIndex < _settings.Profiles.Count ? _settings.Profiles[_profileIndex] : null;
+
+        private List<Macro> CurrentMacros => CurrentProfile?.Macros ?? new List<Macro>();
+
+        private Macro Selected
+        {
+            get
+            {
+                var list = CurrentMacros;
+                return _list.SelectedIndex >= 0 && _list.SelectedIndex < list.Count ? list[_list.SelectedIndex] : null;
+            }
+        }
 
         private void LoadList(int select)
         {
+            var macros = CurrentMacros;
             _list.BeginUpdate();
             _list.Items.Clear();
-            foreach (var m in _settings.Macros) _list.Items.Add(m);
+            foreach (var m in macros) _list.Items.Add(m);
             _list.EndUpdate();
-            if (_settings.Macros.Count > 0) _list.SelectedIndex = Math.Max(0, Math.Min(select, _settings.Macros.Count - 1));
+            if (macros.Count > 0) _list.SelectedIndex = Math.Max(0, Math.Min(select, macros.Count - 1));
             LoadEditor();
         }
 
         private void DrawListItem(object sender, DrawItemEventArgs e)
         {
-            if (e.Index < 0 || e.Index >= _settings.Macros.Count) return;
-            var m = _settings.Macros[e.Index];
+            var macros = CurrentMacros;
+            if (e.Index < 0 || e.Index >= macros.Count) return;
+            var m = macros[e.Index];
             bool sel = (e.State & DrawItemState.Selected) != 0;
             using (var b = new SolidBrush(sel ? Theme.FieldHover : Theme.Panel)) e.Graphics.FillRectangle(b, e.Bounds);
             if (sel) using (var a = new SolidBrush(Theme.Accent)) e.Graphics.FillRectangle(a, e.Bounds.X, e.Bounds.Y, S(3), e.Bounds.Height);
@@ -551,7 +656,6 @@ namespace AutoClicker
                 sub = m.IsComplete
                     ? KeyNames.Name(m.TriggerKey) + "  >  " + KeyNames.Name(m.OutputKey) + "  every " + m.DelayMs + " ms"
                     : "Keys not set yet";
-            if (m.HasApp) sub += "  ·  " + m.AppName;
             if (!m.Enabled) sub = "Off  ·  " + sub;
             TextRenderer.DrawText(e.Graphics, sub, Theme.Small, subRect, Theme.Dim, TextFormatFlags.EndEllipsis | TextFormatFlags.Left);
         }
@@ -568,8 +672,11 @@ namespace AutoClicker
 
         private void AddMacro(Macro m)
         {
-            _settings.Macros.Add(m);
-            LoadList(_settings.Macros.Count - 1);
+            var p = CurrentProfile;
+            if (p == null) return;
+            p.Macros.Add(m);
+            p.Sync();
+            LoadList(p.Macros.Count - 1);
             ScheduleSave();
             _name.Focus();
             _name.SelectAll();
@@ -578,11 +685,12 @@ namespace AutoClicker
         private void DeleteSelected()
         {
             int i = _list.SelectedIndex;
-            if (i < 0) return;
-            var m = _settings.Macros[i];
+            var macros = CurrentMacros;
+            if (i < 0 || i >= macros.Count) return;
+            var m = macros[i];
             var answer = MessageBox.Show(this, "Delete \"" + m.Name + "\"?", AppInfo.Name, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (answer != DialogResult.Yes) return;
-            _settings.Macros.RemoveAt(i);
+            macros.RemoveAt(i);
             DeleteUnusedImage(m.ImagePath); // only if no other macro uses the same picture
             LoadList(i);
             ScheduleSave();
@@ -594,7 +702,7 @@ namespace AutoClicker
         {
             CancelCapture();
             var m = Selected;
-            _editor.Visible = m != null;
+            _macroGrid.Visible = m != null;
             _emptyLabel.Visible = m == null;
             _duplicateButton.Enabled = _deleteButton.Enabled = m != null;
             if (m == null) return;
@@ -618,8 +726,7 @@ namespace AutoClicker
                 _fast.Checked = m.FastCapture;
             }
             finally { _loading = false; }
-            if (_pickAppTimer.Enabled) EndPickApp(null);
-            FillAppList(false);
+            FillMoveList();
             LoadPreview(m.ImagePath);
             RefreshEditorText();
         }
@@ -644,8 +751,6 @@ namespace AutoClicker
                     try { _mode.SelectedIndex = (int)m.Mode; } finally { _loading = false; }
                 }
             }
-            var app = _app.SelectedItem as AppItem;
-            if (app != null) m.AppName = app.Name ?? "";
             m.MatchPercent = (int)_match.Value;
             m.ScanMs = (int)_scan.Value;
             m.RepressMs = (int)_repress.Value;
@@ -676,7 +781,7 @@ namespace AutoClicker
             SetRowVisible(_matchLabel, _match, image);
             SetRowVisible(_scanLabel, _scan, image);
             SetRowVisible(_areaLabel, _areaRow, image);
-            SetRowVisible(_liveLabel, _liveRow, image);
+            SetRowVisible(_liveLabel, _imageStatus, image);
             bool once = m.Mode == PlaybackMode.PlayOnce || m.Mode == PlaybackMode.PlayMultipleTimes;
             SetRowVisible(_repressLabel, _repress, image && once);
             SetRowVisible(_optionsLabel, _optionsRow, image);
@@ -708,15 +813,17 @@ namespace AutoClicker
             }
 
             if (m.HasApp)
-                _modeHelp.Text += "\n\nOnly works while " + m.AppName + " is the active window. " + (image
+                _modeHelp.Text += "\n\nOnly works while " + m.AppName + " is the active window (set on the profile). " + (image
                     ? "The screen isn't checked while another app is in front, and anything playing pauses."
                     : "In other apps the trigger key does its normal job, and anything playing pauses.");
             var warnings = new List<string>();
             if (image && !string.IsNullOrEmpty(m.ImagePath) && !File.Exists(m.ImagePath)) warnings.Add("The image file is missing. Capture or load it again.");
             if (m.HoldMs >= m.DelayMs) warnings.Add("Hold time is as long as the delay, so each press is shortened to " + m.EffectiveHoldMs + " ms.");
-            foreach (var other in _settings.Macros)
-                if (!image && other != m && other.Source == TriggerSource.Key && other.Enabled && m.Enabled && other.TriggerKey != 0 && other.TriggerKey == m.TriggerKey)
+            foreach (var other in _settings.AllMacros)
+                if (!image && other != m && other.Source == TriggerSource.Key && other.Enabled && m.Enabled && other.TriggerKey != 0 && other.TriggerKey == m.TriggerKey && AppsOverlap(m.AppName, other.AppName))
                 { warnings.Add("\"" + other.Name + "\" uses the same trigger key, so both will play."); break; }
+            if (!image && m.TriggerKey != 0 && CurrentProfile != null && CurrentProfile.ToggleKey == m.TriggerKey)
+                warnings.Add("This trigger key is also the profile's on/off key, so it only switches the profile and never plays this macro.");
             _warning.Text = string.Join("\n", warnings);
             _warning.Visible = warnings.Count > 0;
         }
@@ -761,14 +868,6 @@ namespace AutoClicker
         }
 
         // ───────────────────────────── Image trigger ─────────────────────────────
-
-        private void OpenLog()
-        {
-            string path = ImageLog.PathName;
-            if (!File.Exists(path)) ImageLog.Write("Log opened. Nothing has been watched yet.");
-            try { System.Diagnostics.Process.Start("notepad.exe", "\"" + path + "\""); }
-            catch (Exception ex) { MessageBox.Show(this, "Couldn't open the log: " + ex.Message + "\n\n" + path, AppInfo.Name); }
-        }
 
         private void TrackOwnWindow()
         {
@@ -819,7 +918,7 @@ namespace AutoClicker
             {
                 string full = Path.GetFullPath(path);
                 if (!string.Equals(Path.GetDirectoryName(full), Path.GetFullPath(ImagesFolder), StringComparison.OrdinalIgnoreCase)) return;
-                foreach (var other in _settings.Macros)
+                foreach (var other in _settings.AllMacros)
                     if (string.Equals(other.ImagePath, path, StringComparison.OrdinalIgnoreCase)) return;
                 File.Delete(full);
             }
@@ -906,10 +1005,11 @@ namespace AutoClicker
 
         private void BeginCapture(CaptureTarget target)
         {
-            if (Selected == null) return;
+            if (target == CaptureTarget.Toggle ? CurrentProfile == null : Selected == null) return;
+            CancelCapture();
             _engine.StopAll();
             _capture = target;
-            var b = target == CaptureTarget.Trigger ? _triggerButton : _outputButton;
+            var b = target == CaptureTarget.Trigger ? _triggerButton : (target == CaptureTarget.Toggle ? _toggleButton : _outputButton);
             b.Primary = true;
             b.Text = "Press a key or mouse button (Esc to cancel)";
             b.Invalidate();
@@ -919,15 +1019,22 @@ namespace AutoClicker
         {
             _capture = CaptureTarget.None;
             var m = Selected;
-            if (m != null && vk != 0)
+            if (target == CaptureTarget.Toggle && vk != 0 && CurrentProfile != null)
+            {
+                CurrentProfile.ToggleKey = vk;
+                ScheduleSave();
+            }
+            else if (m != null && vk != 0)
             {
                 if (target == CaptureTarget.Trigger) m.TriggerKey = vk;
                 else if (target == CaptureTarget.Output) m.OutputKey = vk;
                 ScheduleSave();
             }
-            _triggerButton.Primary = _outputButton.Primary = false;
+            _triggerButton.Primary = _outputButton.Primary = _toggleButton.Primary = false;
             _triggerButton.Invalidate();
             _outputButton.Invalidate();
+            _toggleButton.Invalidate();
+            RefreshProfileText();
             RefreshEditorText();
             _list.Invalidate();
         }
@@ -935,6 +1042,210 @@ namespace AutoClicker
         private void CancelCapture()
         {
             if (_capture != CaptureTarget.None) EndCapture(0);
+        }
+
+        // ───────────────────────────── Profiles ─────────────────────────────
+
+        private static string ProfileLabel(Profile p) => string.IsNullOrWhiteSpace(p.Name) ? "(no name)" : p.Name;
+
+        private static bool AppsOverlap(string a, string b) => string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b) || Macro.SameApp(a, b);
+
+        /// <summary>A profile in the pickers, showing whether it is off and its on/off key.</summary>
+        private sealed class ProfileItem
+        {
+            public string Text;
+            public override string ToString() => Text;
+        }
+
+        private string ProfileItemText(Profile p)
+        {
+            string t = ProfileLabel(p);
+            if (!_engine.ProfileOn(p.Id)) t += "  (off)";
+            if (p.ToggleKey != 0) t += "  ·  " + KeyNames.Name(p.ToggleKey);
+            return t;
+        }
+
+        private void FillProfileCombo()
+        {
+            bool wasLoading = _loading;
+            _loading = true;
+            try
+            {
+                _profileCombo.BeginUpdate();
+                _profileCombo.Items.Clear();
+                foreach (var p in _settings.Profiles) _profileCombo.Items.Add(new ProfileItem { Text = ProfileItemText(p) });
+                _profileCombo.SelectedIndex = Math.Max(0, Math.Min(_profileIndex, _settings.Profiles.Count - 1));
+                _profileCombo.EndUpdate();
+            }
+            finally { _loading = wasLoading; }
+            _deleteProfileButton.Enabled = _settings.Profiles.Count > 1;
+        }
+
+        /// <summary>Fills the "In profile" picker of the macro editor.</summary>
+        private void FillMoveList()
+        {
+            bool wasLoading = _loading;
+            _loading = true;
+            try
+            {
+                _moveProfile.BeginUpdate();
+                _moveProfile.Items.Clear();
+                foreach (var p in _settings.Profiles) _moveProfile.Items.Add(new ProfileItem { Text = ProfileLabel(p) });
+                _moveProfile.SelectedIndex = _profileIndex;
+                _moveProfile.EndUpdate();
+            }
+            finally { _loading = wasLoading; }
+        }
+
+        /// <summary>Shows a profile: its settings at the top of the editor and its macros in the list.</summary>
+        private void LoadProfile(int index)
+        {
+            CancelCapture();
+            if (_pickAppTimer.Enabled) EndPickApp(null);
+            _profileIndex = Math.Max(0, Math.Min(index, _settings.Profiles.Count - 1));
+            FillProfileCombo();
+            var p = CurrentProfile;
+            _loading = true;
+            try
+            {
+                _profileName.Text = p.Name;
+                _profileOn.Checked = _engine.ProfileOn(p.Id);
+                _beep.Checked = p.Beep;
+            }
+            finally { _loading = false; }
+            FillAppList(false);
+            RefreshProfileText();
+            LoadList(0);
+        }
+
+        private void ProfileChanged()
+        {
+            if (_loading) return;
+            var p = CurrentProfile;
+            if (p == null) return;
+            p.Name = _profileName.Text;
+            p.Beep = _beep.Checked;
+            var app = _app.SelectedItem as AppItem;
+            if (app != null) p.AppName = app.Name ?? "";
+            if (_profileOn.Checked != _engine.ProfileOn(p.Id)) _engine.SetProfileOn(p.Id, _profileOn.Checked);
+            p.Enabled = _profileOn.Checked;
+            AfterProfileEdit();
+        }
+
+        private void AfterProfileEdit()
+        {
+            var p = CurrentProfile;
+            if (p == null) return;
+            p.Sync(); // macros take the profile's app straight away
+            FillProfileCombo();
+            RefreshProfileText();
+            RefreshEditorText();
+            _list.Invalidate();
+            ScheduleSave();
+        }
+
+        private void RefreshProfileText()
+        {
+            var p = CurrentProfile;
+            if (p == null) return;
+            if (_capture != CaptureTarget.Toggle)
+                _toggleButton.Text = p.ToggleKey == 0 ? "Click, then press a key or mouse button" : KeyNames.Name(p.ToggleKey);
+            _toggleClearButton.Enabled = p.ToggleKey != 0;
+            _beep.Visible = p.ToggleKey != 0;
+
+            int n = p.Macros.Count;
+            string macros = n == 1 ? "its 1 macro" : "all " + n + " of its macros";
+            var help = new List<string>();
+            if (p.ToggleKey != 0)
+                help.Add("Press " + KeyNames.Name(p.ToggleKey) + (p.HasApp ? " while " + p.AppName + " is in front" : " in any app") +
+                         " to switch this profile and " + macros + " on or off, image checks included. The key itself doesn't reach the app.");
+            else
+                help.Add("Set an on/off key to switch this profile and " + macros + " on or off with one press.");
+            help.Add(p.HasApp
+                ? "Every macro in this profile only works while " + p.AppName + " is the active window."
+                : "The macros in this profile work in every app. Pick an app to limit them to it.");
+            _profileHelp.Text = string.Join("\n", help);
+
+            var warnings = new List<string>();
+            if (p.ToggleKey != 0)
+            {
+                foreach (var other in _settings.Profiles)
+                    if (other != p && other.ToggleKey == p.ToggleKey && AppsOverlap(other.AppName, p.AppName))
+                    { warnings.Add("\"" + ProfileLabel(other) + "\" uses the same on/off key, so both switch together."); break; }
+                foreach (var m in p.Macros)
+                    if (m.Source == TriggerSource.Key && m.TriggerKey == p.ToggleKey)
+                    { warnings.Add("\"" + m.Name + "\" uses this key as its trigger, so that macro never plays. Pick another key for one of them."); break; }
+            }
+            _profileWarning.Text = string.Join("\n", warnings);
+            _profileWarning.Visible = warnings.Count > 0;
+        }
+
+        /// <summary>The on/off key flipped a profile (already applied in the engine). Show it, save it, beep.</summary>
+        private void OnProfileToggled(string id, bool on)
+        {
+            var p = _settings.Profiles.Find(x => x.Id == id);
+            if (p == null) return;
+            p.Enabled = on;
+            if (p.Beep)
+                System.Threading.ThreadPool.QueueUserWorkItem(_ => { try { Console.Beep(on ? 1320 : 660, 90); } catch { } });
+            if (p == CurrentProfile)
+            {
+                _loading = true;
+                try { _profileOn.Checked = on; } finally { _loading = false; }
+            }
+            FillProfileCombo();
+            ScheduleSave();
+            UpdateStatus();
+        }
+
+        /// <summary>Copies the live on/off state of each profile (the key may have flipped it) into the settings.</summary>
+        private void KeepProfileStates()
+        {
+            foreach (var p in _settings.Profiles) p.Enabled = _engine.ProfileOn(p.Id);
+        }
+
+        private void AddProfile()
+        {
+            int n = _settings.Profiles.Count + 1;
+            string name = "Profile " + n;
+            while (_settings.Profiles.Exists(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase))) name = "Profile " + (++n);
+            _settings.Profiles.Add(new Profile { Name = name });
+            _engine.SetProfiles(_settings.Profiles);
+            LoadProfile(_settings.Profiles.Count - 1);
+            ScheduleSave();
+            _profileName.Focus();
+            _profileName.SelectAll();
+        }
+
+        private void DeleteProfile()
+        {
+            var p = CurrentProfile;
+            if (p == null || _settings.Profiles.Count <= 1) return;
+            string what = p.Macros.Count == 0 ? "" : (p.Macros.Count == 1 ? " and its macro" : " and its " + p.Macros.Count + " macros");
+            var answer = MessageBox.Show(this, "Delete the profile \"" + ProfileLabel(p) + "\"" + what + "?", AppInfo.Name, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (answer != DialogResult.Yes) return;
+            int i = _profileIndex;
+            _settings.Profiles.RemoveAt(i);
+            foreach (var m in p.Macros) DeleteUnusedImage(m.ImagePath);
+            _engine.SetProfiles(_settings.Profiles);
+            LoadProfile(Math.Max(0, i - 1));
+            ScheduleSave();
+        }
+
+        /// <summary>"In profile" changed: moves the macro to that profile and follows it there.</summary>
+        private void MoveSelectedToProfile()
+        {
+            if (_loading) return;
+            var m = Selected;
+            int target = _moveProfile.SelectedIndex;
+            if (m == null || target < 0 || target == _profileIndex || target >= _settings.Profiles.Count) return;
+            CurrentProfile.Macros.Remove(m);
+            var to = _settings.Profiles[target];
+            to.Macros.Add(m);
+            to.Sync();
+            LoadProfile(target);
+            _list.SelectedIndex = to.Macros.Count - 1;
+            ScheduleSave();
         }
 
         // ───────────────────────────── Saving and state ─────────────────────────────
@@ -947,7 +1258,8 @@ namespace AutoClicker
 
         private void ApplyAndSave()
         {
-            _engine.SetMacros(_settings.Macros);
+            KeepProfileStates();
+            _engine.SetProfiles(_settings.Profiles);
             _settings.MacrosOn = _engine.On;
             try { _settings.Save(_settingsPath); _saveError = null; }
             catch (Exception ex) { _saveError = "Could not save settings: " + ex.Message; }
@@ -980,7 +1292,6 @@ namespace AutoClicker
         {
             if (_hook == null || !_hook.LooksDead() || _clock.ElapsedMilliseconds - _lastHookRestartMs < 5000) return;
             _lastHookRestartMs = _clock.ElapsedMilliseconds;
-            ImageLog.Write("Keyboard/mouse hook stopped getting input (Windows removed it). Reinstalling it.");
             try
             {
                 _hook.Dispose();
@@ -999,7 +1310,6 @@ namespace AutoClicker
                 if (!_blockTipShown)
                 {
                     _blockTipShown = true;
-                    ImageLog.Write("Windows blocked key presses in " + blocked + " because it runs as administrator.");
                     _tray.ShowBalloonTip(5000, "Key presses blocked in " + blocked,
                         blocked + " runs as administrator, so Windows ignores Curad's key presses. Right-click Curad and choose Run as administrator.", ToolTipIcon.Warning);
                 }
@@ -1009,6 +1319,12 @@ namespace AutoClicker
             }
             int playing = _engine.PlayingCount;
             string s = _engine.On ? "Macros are on" : "Macros are off: trigger keys work normally";
+            if (_engine.On)
+            {
+                var off = new List<string>();
+                foreach (var p in _settings.Profiles) if (!_engine.ProfileOn(p.Id)) off.Add(ProfileLabel(p));
+                if (off.Count > 0) s += "   ·   Off: " + string.Join(", ", off);
+            }
             if (playing > 0) s += "   ·   " + playing + " playing";
             _status.Text = s;
             _status.ForeColor = playing > 0 ? Theme.Good : Theme.Dim;
@@ -1067,6 +1383,7 @@ namespace AutoClicker
 
         private void ApplyAndSaveQuietly()
         {
+            KeepProfileStates();
             _settings.MacrosOn = _engine.On;
             try { _settings.Save(_settingsPath); } catch { }
         }

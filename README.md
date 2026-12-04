@@ -7,7 +7,7 @@ It is one small (under 100 KB) `.exe` with nothing to install. It uses .NET Fram
 ## Using it
 
 1. Double-click `Curad.exe`. The first time, Windows may show "Windows protected your PC" because the file isn't signed. Click **More info**, then **Run anyway**.
-2. Pick the macro on the left (or click **+ New**).
+2. Pick the macro on the left (or click **+ New**). Macros are grouped into profiles; see below.
 3. Click **Trigger key** and press the key or mouse button that starts the macro. Any key works, plus right, middle, and the two side mouse buttons.
 4. Click **Key to repeat** and press the key or mouse button to play.
 5. Choose a **Playback option** and set **Delay between presses (ms)**.
@@ -28,16 +28,22 @@ Changes save automatically. Closing the window keeps the app running in the syst
 
 **Block the trigger key's normal action** stops the trigger key from also doing its usual job while macros are on.
 
-## Limiting a macro to one app
+## Profiles
 
-By default a macro works everywhere on the PC. To make it work only in your game, use **Only in app**: open the list and pick the game from the running apps, or click **Pick by clicking its window** and then click the game window.
+Macros are grouped into **profiles**, for example one per game. Pick a profile at the top left; the list below it shows that profile's macros, and its settings are at the top of the editor. **+ Profile** adds one, **Delete profile** removes it with its macros, and **In profile** in the macro editor moves a macro to another profile.
 
-While another app is in front:
-- the trigger key does its normal job and nothing plays,
-- an image trigger stops checking the screen,
+Everything set on a profile applies to all of its macros:
+
+- **Only in app**: the macros only work while that app is in front. Open the list and pick the game from the running apps, or click **Pick by clicking its window** and then click the game window. **Any app (whole PC)** means they work everywhere.
+- **On/off key**: one key or mouse button that switches the whole profile on or off, image checks included. It only works while the profile's app is in front (or anywhere, for an "any app" profile), and the key itself doesn't reach the game. A short beep tells you which way it went (high = on, low = off); untick **Beep** to turn that off. **None** removes the key.
+- **Profile is on**: the same switch, by hand. The state is remembered after a restart.
+
+While the profile's app isn't in front:
+- the trigger keys do their normal job and nothing plays,
+- image triggers stop checking the screen,
 - anything already playing (like a toggle) pauses, and picks up again when you switch back.
 
-Choose **Any app (whole PC)** to go back to working everywhere. Apps are matched by their file name (like `game.exe`), so it keeps working after the game restarts.
+Apps are matched by their file name (like `game.exe`), so it keeps working after the game restarts. Macros from earlier versions are put into profiles automatically: one "Default" profile for macros that worked in any app, and one profile per app for macros limited to an app, so they keep working exactly as before.
 
 ## Pressing a key when an icon appears
 
@@ -57,11 +63,9 @@ Now each time the icon appears, the key is pressed once. It won't press again wh
 | Where to look | **Pick area** limits the search to part of the screen, which is faster and avoids false matches. **Whole screen** searches every monitor. |
 | Press again if still there (ms) | If the icon is still showing this long after a press, press again. Use it when the game sometimes misses a press (for example 1500). 0 means only once per appearance. |
 | Matching | **Ignore brightness changes** still matches when the game flashes or the scene gets darker. **Also find it 10–20% bigger or smaller** helps if the game's UI scale changes (uses more CPU while the icon hasn't been found yet). **Fast DirectX capture** reads the screen with Windows' desktop duplication: cheaper on big screens and works with more fullscreen games. It's experimental and falls back to normal capture by itself if it can't be used. |
-| Live | Shows the best match it currently sees, how long the icon has been up and when the last press was. **Open log** shows a history. |
+| Live | Shows the best match it currently sees, how long the icon has been up and when the last press was. It's only worked out while the editor shows that macro. |
 
-The screen is only watched while macros are on. Curad's own window is ignored while it's the active window, so its preview never counts. Once the icon has been found, Curad checks that spot first on every check and searches the whole area every 0.6 seconds or so, which keeps CPU use very low. If the game uses exclusive fullscreen and nothing is ever found, switch it to borderless or windowed mode. Pictures are kept in `%APPDATA%\Curad\images`.
-
-Everything the watcher does is written to `%APPDATA%\Curad\image-log.txt` (kept under 1 MB): each appearance and press, errors, and once a minute the lowest, average and highest match it saw. If a press is ever missed, the log shows whether the icon wasn't recognised (match below the setting), was recognised but the game ignored the press, or the screen couldn't be read.
+The screen is only watched while macros and the macro's profile are on. Switching a profile back on presses again for an icon that is already showing. Curad's own window is ignored while it's the active window, so its preview never counts. Once the icon has been found, Curad checks that spot first on every check and searches the whole area every 0.6 seconds or so, which keeps CPU use very low. If the game uses exclusive fullscreen and nothing is ever found, switch it to borderless or windowed mode. Pictures are kept in `%APPDATA%\Curad\images`.
 
 ## Good to know
 
