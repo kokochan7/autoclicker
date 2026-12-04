@@ -206,6 +206,15 @@ namespace AutoClicker
         /// <summary>Beep when the master key switches the profile, so you can tell without looking.</summary>
         public bool Beep = true;
 
+        /// <summary>Show a small ON/OFF bar on screen for this profile.</summary>
+        public bool ShowBar = true;
+
+        /// <summary>Where the bar sits (top-left corner, screen pixels). int.MinValue = not placed yet.</summary>
+        public int BarX = int.MinValue, BarY = int.MinValue;
+
+        /// <summary>Bar locked in place: clicks go through it to the game.</summary>
+        public bool BarLocked;
+
         /// <summary>Identifies the profile for the running session (not saved).</summary>
         public string Id = Guid.NewGuid().ToString("N");
 

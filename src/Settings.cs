@@ -92,6 +92,10 @@ namespace AutoClicker
                 sb.AppendLine("app=" + Escape(p.AppName));
                 sb.AppendLine("toggle_key=" + p.ToggleKey.ToString(CultureInfo.InvariantCulture));
                 sb.AppendLine("beep=" + (p.Beep ? "true" : "false"));
+                sb.AppendLine("status_bar=" + (p.ShowBar ? "true" : "false"));
+                if (p.BarX != int.MinValue)
+                    sb.AppendLine("status_bar_pos=" + p.BarX.ToString(CultureInfo.InvariantCulture) + "," + p.BarY.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("status_bar_locked=" + (p.BarLocked ? "true" : "false"));
                 foreach (var m in p.Macros) SerializeMacro(sb, m);
             }
             return sb.ToString();
@@ -165,6 +169,15 @@ namespace AutoClicker
                         case "app": prof.AppName = Unescape(val); break;
                         case "toggle_key": prof.ToggleKey = ParseInt(val, 0); break;
                         case "beep": prof.Beep = ParseBool(val, true); break;
+                        case "status_bar": prof.ShowBar = ParseBool(val, true); break;
+                        case "status_bar_locked": prof.BarLocked = ParseBool(val, false); break;
+                        case "status_bar_pos":
+                            var xy = val.Split(',');
+                            int bx, by;
+                            if (xy.Length == 2 && int.TryParse(xy[0].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out bx)
+                                && int.TryParse(xy[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out by))
+                            { prof.BarX = bx; prof.BarY = by; }
+                            break;
                     }
                 }
                 else if (section == "macro" && cur != null)

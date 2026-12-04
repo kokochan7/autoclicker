@@ -281,4 +281,22 @@ public class ProfileTests
         e.HandleInput(Master, false);
         Assert.False(e.ProfileOn(p.Id));
     }
+
+    [Fact]
+    public void StatusBarSettings_RoundTrip_AndDefaultOn()
+    {
+        var s = new AppSettings();
+        s.Profiles.Add(new Profile { Name = "a", ToggleKey = Master, ShowBar = false, BarLocked = true, BarX = -1500, BarY = 40 });
+        s.Profiles.Add(new Profile { Name = "b", ToggleKey = Master });
+        var back = AppSettings.Parse(s.Serialize());
+        Assert.False(back.Profiles[0].ShowBar);
+        Assert.True(back.Profiles[0].BarLocked);
+        Assert.Equal(-1500, back.Profiles[0].BarX);
+        Assert.Equal(40, back.Profiles[0].BarY);
+        Assert.True(back.Profiles[1].ShowBar);
+        Assert.False(back.Profiles[1].BarLocked);
+        Assert.Equal(int.MinValue, back.Profiles[1].BarX); // not placed yet: goes to the top centre
+        // Files from before the bar existed show it.
+        Assert.True(AppSettings.Parse("[profile]\nname=x\ntoggle_key=5\n").Profiles[0].ShowBar);
+    }
 }
