@@ -45,7 +45,10 @@ namespace AutoClicker
         private PictureBox _preview;
         private FlowLayoutPanel _imageRow, _areaRow;
         private FlatButton _captureButton, _loadButton, _pickAreaButton, _clearAreaButton;
-        private NumericUpDown _match, _scan;
+        private NumericUpDown _match, _scan, _repress;
+        private Label _repressLabel;
+        private FlatButton _logButton;
+        private FlowLayoutPanel _liveRow;
         private Label _imageLabel, _matchLabel, _scanLabel, _areaLabel, _liveLabel, _areaText, _imageStatus;
 
         // Footer and tray
@@ -88,7 +91,7 @@ namespace AutoClicker
             UpdateMaster();
 
             _saveTimer.Tick += (s, e) => { _saveTimer.Stop(); ApplyAndSave(); };
-            _statusTimer.Tick += (s, e) => { UpdateStatus(); UpdateImageStatus(); };
+            _statusTimer.Tick += (s, e) => { UpdateStatus(); UpdateImageStatus(); _watcher.CheckHealth(); };
             _statusTimer.Start();
 
             _hook = new InputHook(OnInput);
@@ -432,6 +435,11 @@ namespace AutoClicker
             _scan.ValueChanged += (s, e) => Changed();
             _scanLabel = AddRow(grid, "Check screen every (ms)", _scan);
 
+            _repress = Theme.MakeNumber(0, Macro.MaxRepressMs);
+            _repress.Increment = 100;
+            _repress.ValueChanged += (s, e) => Changed();
+            _repressLabel = AddRow(grid, "Press again if still there (ms)", _repress);
+
             _areaText = new Label { AutoSize = true, Font = Theme.Body, ForeColor = Theme.Text, Margin = new Padding(0, S(6), S(6), S(2)) };
             _pickAreaButton = Theme.MakeButton("Pick area");
             _pickAreaButton.FitWidth("Pick area");
@@ -448,7 +456,13 @@ namespace AutoClicker
             _areaLabel = AddRow(grid, "Where to look", _areaRow);
 
             _imageStatus = new Label { AutoSize = true, MaximumSize = new Size(S(320), 0), Font = Theme.Body, ForeColor = Theme.Good, Margin = new Padding(0, S(6), S(6), S(6)) };
-            _liveLabel = AddRow(grid, "Live", _imageStatus);
+            _logButton = Theme.MakeButton("Open log");
+            _logButton.FitWidth("Open log");
+            _logButton.Click += (s, e) => OpenLog();
+            _liveRow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty, BackColor = Theme.Panel };
+            _liveRow.Controls.Add(_imageStatus);
+            _liveRow.Controls.Add(_logButton);
+            _liveLabel = AddRow(grid, "Live", _liveRow);
         }
 
         private static int S(int px) => Theme.S(px);
@@ -578,6 +592,7 @@ namespace AutoClicker
                 _source.SelectedIndex = (int)m.Source;
                 _match.Value = m.MatchPercent;
                 _scan.Value = m.ScanMs;
+                _repress.Value = m.RepressMs;
             }
             finally { _loading = false; }
             if (_pickAppTimer.Enabled) EndPickApp(null);
@@ -610,6 +625,7 @@ namespace AutoClicker
             if (app != null) m.AppName = app.Name ?? "";
             m.MatchPercent = (int)_match.Value;
             m.ScanMs = (int)_scan.Value;
+            m.RepressMs = (int)_repress.Value;
             m.RepeatCount = (int)_repeat.Value;
             m.DelayMs = (int)_delay.Value;
             m.HoldMs = (int)_hold.Value;
@@ -634,7 +650,9 @@ namespace AutoClicker
             SetRowVisible(_matchLabel, _match, image);
             SetRowVisible(_scanLabel, _scan, image);
             SetRowVisible(_areaLabel, _areaRow, image);
-            SetRowVisible(_liveLabel, _imageStatus, image);
+            SetRowVisible(_liveLabel, _liveRow, image);
+            bool once = m.Mode == PlaybackMode.PlayOnce || m.Mode == PlaybackMode.PlayMultipleTimes;
+            SetRowVisible(_repressLabel, _repress, image && once);
             _block.Visible = !image;
             _outputLabel.Text = image && m.Mode == PlaybackMode.PlayOnce ? "Key to press" : "Key to repeat";
             _areaText.Text = m.HasArea ? "Area " + m.AreaWidth + " × " + m.AreaHeight + " at (" + m.AreaX + ", " + m.AreaY + ")" : "Whole screen (all monitors)";
@@ -688,7 +706,9 @@ namespace AutoClicker
             switch (m.Mode)
             {
                 case PlaybackMode.PlayOnce:
-                    text = "Each time the image appears on screen, " + outKey + " is pressed once. It won't press again until the image goes away and comes back."; break;
+                    text = "Each time the image appears on screen, " + outKey + " is pressed once. " + (m.RepressMs > 0
+                        ? "If it's still showing " + m.RepressMs + " ms after the press (the game missed it), it's pressed again."
+                        : "It won't press again until the image goes away and comes back. Set \"Press again if still there\" if the game sometimes misses the press."); break;
                 case PlaybackMode.PlayMultipleTimes:
                     text = "Each time the image appears, " + outKey + " is pressed " + m.RepeatCount + " times, " + m.DelayMs + " ms apart."; break;
                 case PlaybackMode.Toggle:
@@ -714,6 +734,14 @@ namespace AutoClicker
         }
 
         // ───────────────────────────── Image trigger ─────────────────────────────
+
+        private void OpenLog()
+        {
+            string path = ImageLog.PathName;
+            if (!File.Exists(path)) ImageLog.Write("Log opened. Nothing has been watched yet.");
+            try { System.Diagnostics.Process.Start("notepad.exe", "\"" + path + "\""); }
+            catch (Exception ex) { MessageBox.Show(this, "Couldn't open the log: " + ex.Message + "\n\n" + path, AppInfo.Name); }
+        }
 
         private void TrackOwnWindow()
         {

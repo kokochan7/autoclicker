@@ -23,7 +23,10 @@ namespace AutoClicker
         /// Shrinks by a whole factor, averaging each f×f block (alpha included). For bigger blocks only every
         /// other pixel is read, which is four times less work and looks the same at this size.
         /// </summary>
-        public PixelImage Downscale(int f)
+        public PixelImage Downscale(int f) => Downscale(f, null);
+
+        /// <summary>Same, but writes into <paramref name="reuse"/> when it is big enough, so repeated checks don't allocate.</summary>
+        public PixelImage Downscale(int f, int[] reuse)
         {
             if (f <= 1) return this;
             int w = Width / f, h = Height / f;
@@ -31,7 +34,7 @@ namespace AutoClicker
             int step = f >= 4 ? 2 : 1;
             int per = (f + step - 1) / step;
             int n = per * per;
-            var outPx = new int[w * h];
+            var outPx = reuse != null && reuse.Length >= w * h ? reuse : new int[w * h];
             var a = new int[w]; var r = new int[w]; var g = new int[w]; var b = new int[w];
             for (int y = 0; y < h; y++)
             {
@@ -217,7 +220,9 @@ namespace AutoClicker
 
             if (t.Factor > 1)
             {
-                var small = screen.Downscale(t.Factor);
+                // Reuse this thread's buffer: a 4K screen shrinks to a few hundred KB, checked several times a second.
+                var small = screen.Downscale(t.Factor, _smallBuffer);
+                if (small != null) _smallBuffer = small.Px;
                 if (small == null || small.Width < t.CoarseWidth || small.Height < t.CoarseHeight) return none;
                 Scan(small, t.Coarse, t.CoarseWidth, t.CoarseHeight, coarseMin, candidates);
             }
@@ -281,10 +286,23 @@ namespace AutoClicker
         }
 
         /// <summary>Summed-area tables of one colour channel each: any rectangle's total in four lookups.</summary>
+        [ThreadStatic] private static int[] _smallBuffer;
+        [ThreadStatic] private static int[] _satR, _satG, _satB;
+
+        private static int[] Reuse(ref int[] buf, int size)
+        {
+            if (buf == null || buf.Length < size) buf = new int[size];
+            return buf;
+        }
+
         private static void SumTables(PixelImage img, out int[] tr, out int[] tg, out int[] tb)
         {
             int w = img.Width, h = img.Height, sw = w + 1;
-            tr = new int[sw * (h + 1)]; tg = new int[tr.Length]; tb = new int[tr.Length];
+            int size = sw * (h + 1);
+            tr = Reuse(ref _satR, size); tg = Reuse(ref _satG, size); tb = Reuse(ref _satB, size);
+            // Buffers are reused, so the zero top row and left column have to be written every time.
+            Array.Clear(tr, 0, sw); Array.Clear(tg, 0, sw); Array.Clear(tb, 0, sw);
+            for (int y = 1; y <= h; y++) { tr[y * sw] = 0; tg[y * sw] = 0; tb[y * sw] = 0; }
             for (int y = 0; y < h; y++)
             {
                 int rr = 0, rg = 0, rb = 0, src = y * w, dst = (y + 1) * sw + 1, up = y * sw + 1;
@@ -376,7 +394,7 @@ namespace AutoClicker
     /// </summary>
     public sealed class ImagePresence
     {
-        public const double Hysteresis = 0.04;
+        public const double Hysteresis = 0.02;
         public const int MissesToClear = 2;
 
         private int _misses;

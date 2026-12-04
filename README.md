@@ -55,9 +55,12 @@ Now each time the icon appears, the key is pressed once. It won't press again wh
 | Match needed (%) | How close the screen has to look to the picture. 90 is a good start. Lower it if the icon is missed (glow, animation), raise it if it fires on the wrong thing. |
 | Check screen every (ms) | How often to look. 200 ms is quick enough for most things; smaller is faster but uses more CPU. |
 | Where to look | **Pick area** limits the search to part of the screen, which is faster and avoids false matches. **Whole screen** searches every monitor. |
-| Live | Shows the best match it currently sees, so you can tune the match percentage. |
+| Press again if still there (ms) | If the icon is still showing this long after a press, press again. Use it when the game sometimes misses a press (for example 1500). 0 means only once per appearance. |
+| Live | Shows the best match it currently sees, how long the icon has been up and when the last press was. **Open log** shows a history. |
 
 The screen is only watched while macros are on, and Curad's own window is ignored, so its preview never counts. If the game uses exclusive fullscreen and nothing is ever found, switch it to borderless or windowed mode. Pictures are kept in `%APPDATA%\Curad\images`.
+
+Everything the watcher does is written to `%APPDATA%\Curad\image-log.txt` (kept under 1 MB): each appearance and press, errors, and once a minute the lowest, average and highest match it saw. If a press is ever missed, the log shows whether the icon wasn't recognised (match below the setting), was recognised but the game ignored the press, or the screen couldn't be read.
 
 ## Good to know
 

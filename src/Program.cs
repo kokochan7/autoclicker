@@ -20,6 +20,9 @@ namespace AutoClicker
                 }
 
                 try { Native.SetProcessDPIAware(); } catch { }
+                // Windows 11 slows down apps that sit hidden in the tray (power throttling), and stops honouring
+                // their 1 ms timer. Opt out, so the icon watcher and key repeat keep their timing in the background.
+                Native.DisablePowerThrottling();
                 // 1 ms timer resolution so short delays (like 10 ms) are accurate.
                 Native.timeBeginPeriod(1);
                 try

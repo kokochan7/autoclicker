@@ -70,6 +70,21 @@ namespace AutoClicker
             }
         }
 
+        /// <summary>
+        /// Starts one playback if nothing is playing. Returns false if it is still busy with the last one,
+        /// so the caller can try again shortly instead of losing the press.
+        /// </summary>
+        public bool TryStartOnce()
+        {
+            lock (_gate)
+            {
+                if (_thread != null) return false;
+                _pendingRuns = 1;
+                StartLocked();
+                return true;
+            }
+        }
+
         public void TriggerUp()
         {
             lock (_gate)
@@ -275,6 +290,18 @@ namespace AutoClicker
             }
             else r.TriggerUp();
             PlayingChanged?.Invoke();
+        }
+
+        /// <summary>
+        /// Image triggers in "play once" / "play multiple times": plays one run now. Returns false if it
+        /// couldn't start yet (macros off, wrong app in front, or the previous run is still finishing).
+        /// </summary>
+        public bool FireImage(MacroRunner r)
+        {
+            if (!_on || !r.Macro.Enabled || !r.Macro.IsComplete || !InTargetApp(r.Macro)) return false;
+            bool started = r.TryStartOnce();
+            if (started) PlayingChanged?.Invoke();
+            return started;
         }
 
         public void StopAll()
