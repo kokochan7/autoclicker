@@ -226,4 +226,43 @@ public class ProfileTests
         e.HandleInput(Switch, false);
         Assert.True(e.ProfileOn(p.Id));
     }
+
+    [Fact]
+    public void SameKey_AsOnOffAndTrigger_IsOneKeyForEverything()
+    {
+        var o = new FakeOutput();
+        var e = new MacroEngine(o);
+        var repeat = KeyMacro(PlaybackMode.Toggle);
+        repeat.TriggerKey = Switch;
+        var icon = new Macro { Name = "icon", Source = TriggerSource.Image, ImagePath = "x.png", OutputKey = 0x33, Mode = PlaybackMode.PlayOnce, DelayMs = 20, HoldMs = 2 };
+        var p = MakeProfile("", Switch, repeat, icon);
+        p.Enabled = false;
+        e.SetProfiles(new[] { p });
+        Assert.False(e.FireImage(e.Runners[1]));
+
+        // First press: profile on, and the toggle macro starts.
+        Assert.True(e.HandleInput(Switch, true));
+        Assert.True(e.HandleInput(Switch, false));
+        Assert.True(e.ProfileOn(p.Id));
+        Thread.Sleep(100);
+        Assert.True(e.Runners[0].IsPlaying);
+        Assert.True(o.Presses > 0);
+
+        // Second press: profile off, and everything stops.
+        e.HandleInput(Switch, true); e.HandleInput(Switch, false);
+        Assert.False(e.ProfileOn(p.Id));
+        e.WaitAllIdle(2000);
+        Assert.Equal(0, e.PlayingCount);
+        Assert.False(e.FireImage(e.Runners[1]));
+        int after = o.Presses;
+        Thread.Sleep(100);
+        Assert.Equal(after, o.Presses);
+        Assert.True(o.AllReleased);
+
+        // Third press: on and repeating again.
+        e.HandleInput(Switch, true); e.HandleInput(Switch, false);
+        Thread.Sleep(60);
+        Assert.True(e.Runners[0].IsPlaying);
+        e.StopAll(); e.WaitAllIdle(2000);
+    }
 }
