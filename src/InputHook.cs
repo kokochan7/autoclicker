@@ -19,6 +19,10 @@ namespace AutoClicker
         private uint _threadId;
         private IntPtr _kbHook, _mouseHook;
 
+        /// <summary>Environment.TickCount of the last event the hooks saw (any event, including injected ones).</summary>
+        public int LastEventTick => Volatile.Read(ref _lastEventTick);
+        private int _lastEventTick = Environment.TickCount;
+
         public InputHook(Func<int, bool, bool> handler)
         {
             _handler = handler;
@@ -63,6 +67,7 @@ namespace AutoClicker
 
         private IntPtr KeyboardProc(int nCode, IntPtr wParam, IntPtr lParam)
         {
+            Volatile.Write(ref _lastEventTick, Environment.TickCount);
             if (nCode >= 0)
             {
                 var info = (Native.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.KBDLLHOOKSTRUCT));
@@ -81,6 +86,7 @@ namespace AutoClicker
 
         private IntPtr MouseProc(int nCode, IntPtr wParam, IntPtr lParam)
         {
+            Volatile.Write(ref _lastEventTick, Environment.TickCount);
             if (nCode >= 0)
             {
                 int msg = wParam.ToInt32();
@@ -116,6 +122,19 @@ namespace AutoClicker
         {
             try { return _handler(vk, down); }
             catch { return false; } // Never let an error swallow the user's input.
+        }
+
+        /// <summary>
+        /// True when Windows has seen keyboard or mouse input that our hooks never got, which means Windows
+        /// removed them (it does that silently to hooks it considers too slow).
+        /// </summary>
+        public bool LooksDead()
+        {
+            var lii = new Native.LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf(typeof(Native.LASTINPUTINFO)) };
+            if (!Native.GetLastInputInfo(ref lii)) return false;
+            int systemLast = unchecked((int)lii.dwTime);
+            // Ticks wrap every 49 days, so compare the difference.
+            return unchecked(systemLast - LastEventTick) > 3000;
         }
 
         public void Dispose()

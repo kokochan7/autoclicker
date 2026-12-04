@@ -110,7 +110,29 @@ namespace AutoClicker
         public bool IsComplete => OutputKey != 0 &&
             (Source == TriggerSource.Image ? !string.IsNullOrEmpty(ImagePath) : TriggerKey != 0);
 
+        /// <summary>
+        /// Identifies this macro for the running session (not saved). Copies made for playback keep it, so the
+        /// editor can find the live state of the macro it shows. "Copy" in the editor gives the new one its own.
+        /// </summary>
+        public string Id = Guid.NewGuid().ToString("N");
+
+        /// <summary>Image trigger: ignore an overall brightness change (flashes, darker scenes).</summary>
+        public bool Tolerant;
+
+        /// <summary>Image trigger: also look for the icon about 10% and 20% bigger or smaller.</summary>
+        public bool AnySize;
+
+        /// <summary>Image trigger: capture the screen with DirectX desktop duplication instead of GDI.</summary>
+        public bool FastCapture;
+
         public Macro Clone() => (Macro)MemberwiseClone();
+
+        /// <summary>Everything that affects playback, in one string. Same string = same behaviour (the name doesn't count).</summary>
+        public string PlaybackKey() => string.Join("|", new object[]
+        {
+            Enabled, TriggerKey, OutputKey, DelayMs, HoldMs, Mode, RepeatCount, BlockTrigger, Source, ImagePath,
+            MatchPercent, ScanMs, AreaX, AreaY, AreaWidth, AreaHeight, AppName, RepressMs, Tolerant, AnySize, FastCapture,
+        });
 
         /// <summary>Clamps every number into a safe range.</summary>
         public void Normalize()

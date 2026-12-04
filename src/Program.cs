@@ -4,6 +4,31 @@ using System.Windows.Forms;
 
 namespace AutoClicker
 {
+    /// <summary>Counts playing macros and keeps the 1 ms Windows timer on while at least one plays.</summary>
+    internal static class TimerResolution
+    {
+        private static readonly object Gate = new object();
+        private static int _count;
+
+        public static void Hint(bool playing)
+        {
+            lock (Gate)
+            {
+                if (playing) { if (_count++ == 0) Native.timeBeginPeriod(1); }
+                else if (_count > 0 && --_count == 0) Native.timeEndPeriod(1);
+            }
+        }
+
+        public static void ReleaseAll()
+        {
+            lock (Gate)
+            {
+                if (_count > 0) Native.timeEndPeriod(1);
+                _count = 0;
+            }
+        }
+    }
+
     internal static class Program
     {
         [STAThread]
@@ -23,8 +48,10 @@ namespace AutoClicker
                 // Windows 11 slows down apps that sit hidden in the tray (power throttling), and stops honouring
                 // their 1 ms timer. Opt out, so the icon watcher and key repeat keep their timing in the background.
                 Native.DisablePowerThrottling();
-                // 1 ms timer resolution so short delays (like 10 ms) are accurate.
-                Native.timeBeginPeriod(1);
+                // 1 ms timer resolution so short delays (like 10 ms) are accurate, but only while a macro plays:
+                // keeping it on all the time costs power, especially on laptops.
+                MacroRunner.PlayingHint = TimerResolution.Hint;
+                ForegroundApp.Start();
                 try
                 {
                     Application.EnableVisualStyles();
@@ -45,7 +72,7 @@ namespace AutoClicker
                 }
                 finally
                 {
-                    Native.timeEndPeriod(1);
+                    TimerResolution.ReleaseAll();
                 }
             }
         }

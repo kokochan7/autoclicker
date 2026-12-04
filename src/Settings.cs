@@ -89,10 +89,13 @@ namespace AutoClicker
                 sb.AppendLine("block_trigger=" + (m.BlockTrigger ? "true" : "false"));
                 sb.AppendLine("app=" + Escape(m.AppName));
                 sb.AppendLine("source=" + m.Source);
-                sb.AppendLine("image=" + Escape(m.ImagePath));
+                sb.AppendLine("image=" + Escape(ToStoredImagePath(m.ImagePath)));
                 sb.AppendLine("match_percent=" + m.MatchPercent.ToString(CultureInfo.InvariantCulture));
                 sb.AppendLine("scan_ms=" + m.ScanMs.ToString(CultureInfo.InvariantCulture));
                 sb.AppendLine("repress_ms=" + m.RepressMs.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("tolerant=" + (m.Tolerant ? "true" : "false"));
+                sb.AppendLine("any_size=" + (m.AnySize ? "true" : "false"));
+                sb.AppendLine("fast_capture=" + (m.FastCapture ? "true" : "false"));
                 sb.AppendLine("area=" + string.Join(",", new[] { m.AreaX, m.AreaY, m.AreaWidth, m.AreaHeight }.Select(v => v.ToString(CultureInfo.InvariantCulture))));
             }
             return sb.ToString();
@@ -142,11 +145,14 @@ namespace AutoClicker
                             TriggerSource src;
                             if (Enum.TryParse(val, true, out src) && Enum.IsDefined(typeof(TriggerSource), src)) cur.Source = src;
                             break;
-                        case "image": cur.ImagePath = Unescape(val); break;
+                        case "image": cur.ImagePath = FromStoredImagePath(Unescape(val)); break;
                         case "app": cur.AppName = Unescape(val); break;
                         case "match_percent": cur.MatchPercent = ParseInt(val, 90); break;
                         case "scan_ms": cur.ScanMs = ParseInt(val, 200); break;
                         case "repress_ms": cur.RepressMs = ParseInt(val, 0); break;
+                        case "tolerant": cur.Tolerant = ParseBool(val, false); break;
+                        case "any_size": cur.AnySize = ParseBool(val, false); break;
+                        case "fast_capture": cur.FastCapture = ParseBool(val, false); break;
                         case "area":
                             var parts = val.Split(',');
                             if (parts.Length == 4)
@@ -166,6 +172,30 @@ namespace AutoClicker
             }
             foreach (var m in s.Macros) m.Normalize();
             return s;
+        }
+
+        private const string ImagesPrefix = "@images\\";
+
+        /// <summary>Pictures in Curad's own images folder are saved by file name only, so settings survive a move to another PC.</summary>
+        private static string ToStoredImagePath(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return "";
+            try
+            {
+                string folder = ImagesFolder.TrimEnd('\\', '/');
+                string dir = Path.GetDirectoryName(path);
+                if (dir != null && string.Equals(dir.TrimEnd('\\', '/'), folder, StringComparison.OrdinalIgnoreCase))
+                    return ImagesPrefix + Path.GetFileName(path);
+            }
+            catch { }
+            return path;
+        }
+
+        private static string FromStoredImagePath(string stored)
+        {
+            if (stored.StartsWith(ImagesPrefix, StringComparison.OrdinalIgnoreCase) || stored.StartsWith("@images/", StringComparison.OrdinalIgnoreCase))
+                return Path.Combine(ImagesFolder, stored.Substring(ImagesPrefix.Length));
+            return stored;
         }
 
         private static int ParseInt(string v, int fallback)

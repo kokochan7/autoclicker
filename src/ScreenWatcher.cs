@@ -7,6 +7,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
+using System.Linq;
 
 namespace AutoClicker
 {
@@ -31,8 +32,10 @@ namespace AutoClicker
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         private bool _captureFailing;
 
-        // Live readout for the editor, by macro index. Written here, read on the UI thread.
-        private volatile string[] _status = new string[0];
+        // Live readout for the editor, by macro id. Replaced whole each round; read on the UI thread.
+        private volatile Dictionary<string, string> _status = new Dictionary<string, string>();
+        private readonly DxgiCapture _dxgi = new DxgiCapture();
+        private string _dxgiProblem;
 
         /// <summary>The app's own window, blanked out of every capture so its preview never counts as a match.</summary>
         public Rectangle OwnWindow { get { lock (_windowGate) return _ownWindow; } set { lock (_windowGate) _ownWindow = value; } }
@@ -57,20 +60,27 @@ namespace AutoClicker
             public double MinScore = 2, MaxScore = -2, SumScore;
             public int Checks, Found;
             public long StatsSinceMs;
+            // Where the icon was last found (screen pixels), so the next check can look there first.
+            public Rectangle LastHit;
+            public long LastFullMs = -100000;
         }
 
         private sealed class CachedTemplate
         {
             public DateTime Stamp;
-            public MatchTemplate Template;
+            public List<MatchTemplate> Templates; // the picture, then (if wanted) other sizes
+            public int MaxWidth, MaxHeight, MinWidth, MinHeight;
             public string Error;
+            public long CheckedMs;
         }
+
+        /// <summary>Sizes tried when "find it at other sizes" is on, most likely first.</summary>
+        private static readonly double[] OtherSizes = { 1.0, 0.9, 1.1, 0.8, 1.2 };
 
         /// <summary>A bitmap and pixel array kept per search area, so checks don't allocate megabytes each time.</summary>
         private sealed class CaptureBuffer
         {
             public Bitmap Bitmap;
-            public int[] Pixels;
         }
 
         public ScreenWatcher(MacroEngine engine)
@@ -120,11 +130,11 @@ namespace AutoClicker
 
         private bool _quietLogged;
 
-        /// <summary>A short line for the editor about macro number <paramref name="index"/>, or null.</summary>
-        public string StatusFor(int index)
+        /// <summary>A short line for the editor about the macro with this id, or null.</summary>
+        public string StatusFor(string macroId)
         {
-            var s = _status;
-            return index >= 0 && index < s.Length ? s[index] : null;
+            string s;
+            return macroId != null && _status.TryGetValue(macroId, out s) ? s : null;
         }
 
         private void Loop(int gen)
@@ -153,6 +163,7 @@ namespace AutoClicker
             ReleaseAll();
             foreach (var b in _buffers.Values) b.Bitmap.Dispose();
             _buffers.Clear();
+            _dxgi.Dispose();
         }
 
         /// <summary>Checks every image macro that is due. Returns how long to sleep before the next one.</summary>
@@ -178,20 +189,34 @@ namespace AutoClicker
                 foreach (var kv in carried) { kv.Value.DueMs = 0; _entries[kv.Key] = kv.Value; }
             }
 
-            var status = new string[runners.Length];
+            var status = new Dictionary<string, string>();
             if (!_engine.On || Paused)
             {
                 ReleaseAll();
-                for (int i = 0; i < runners.Length; i++)
-                    if (runners[i].Macro.Source == TriggerSource.Image)
-                        status[i] = Paused ? "Paused while you pick." : "Not watching: macros are off.";
+                foreach (var r0 in runners)
+                    if (r0.Macro.Source == TriggerSource.Image)
+                        status[r0.Macro.Id] = Paused ? "Paused while you pick." : "Not watching: macros are off.";
                 _status = status;
                 return 150;
             }
 
             long now = _clock.ElapsedMilliseconds;
             long nextDue = now + 500;
-            var frames = new Dictionary<Rectangle, PixelImage>();
+            var frames = new Dictionary<string, LockedBitmap>();
+            try
+            {
+                nextDue = CheckAll(runners, status, now, nextDue, frames);
+            }
+            finally
+            {
+                foreach (var f in frames.Values) f?.Dispose();
+            }
+            _status = status;
+            return (int)Math.Max(5, nextDue - _clock.ElapsedMilliseconds);
+        }
+
+        private long CheckAll(MacroRunner[] runners, Dictionary<string, string> status, long now, long nextDue, Dictionary<string, LockedBitmap> frames)
+        {
             Rectangle own = OwnWindow;
 
             for (int i = 0; i < runners.Length; i++)
@@ -199,8 +224,8 @@ namespace AutoClicker
                 var r = runners[i];
                 var m = r.Macro;
                 if (m.Source != TriggerSource.Image) continue;
-                if (!m.Enabled) { status[i] = "Not watching: this macro is off."; continue; }
-                if (!m.IsComplete) { status[i] = "Not watching: pick an image and a key to press."; continue; }
+                if (!m.Enabled) { status[m.Id] = "Not watching: this macro is off."; continue; }
+                if (!m.IsComplete) { status[m.Id] = "Not watching: pick an image and a key to press."; continue; }
 
                 Entry e;
                 if (!_entries.TryGetValue(r, out e)) { e = new Entry { StatsSinceMs = now }; _entries[r] = e; }
@@ -208,7 +233,7 @@ namespace AutoClicker
                 // Limited to one app: don't spend time looking while another app is in front.
                 if (!_engine.InTargetApp(m))
                 {
-                    status[i] = "Waiting for " + m.AppName + " to be the active window.";
+                    status[m.Id] = "Waiting for " + m.AppName + " to be the active window.";
                     nextDue = Math.Min(nextDue, now + 250);
                     continue;
                 }
@@ -217,36 +242,60 @@ namespace AutoClicker
                 // not dropped.
                 if (e.NeedFire) TryFire(r, e, now);
 
-                string previous = StatusFor(i);
+                string previous = StatusFor(m.Id);
                 if (now < e.DueMs)
                 {
-                    status[i] = previous;
+                    status[m.Id] = previous;
                     nextDue = Math.Min(nextDue, e.NeedFire ? now + 20 : e.DueMs);
                     continue;
                 }
                 e.DueMs = now + m.ScanMs;
                 nextDue = Math.Min(nextDue, e.DueMs);
 
-                var t = GetTemplate(m.ImagePath);
-                if (t.Template == null) { status[i] = t.Error; continue; }
+                var t = GetTemplates(m.ImagePath, m.AnySize, now);
+                if (t.Templates == null) { status[m.Id] = t.Error; continue; }
 
                 Rectangle area = SearchArea(m);
-                if (area.Width < t.Template.Width || area.Height < t.Template.Height)
+                if (area.Width < t.MinWidth || area.Height < t.MinHeight)
                 {
-                    status[i] = "The search area is smaller than the image.";
+                    status[m.Id] = "The search area is smaller than the image.";
                     continue;
                 }
 
-                PixelImage frame;
-                if (!frames.TryGetValue(area, out frame))
-                {
-                    frame = Capture(area, own);
-                    frames[area] = frame;
-                }
-                if (frame == null) { status[i] = "Can't read the screen right now (locked screen or a Windows prompt?)."; continue; }
+                double min = e.Presence.Threshold(m.MatchPercent / 100.0);
+                MatchResult result = new MatchResult { Score = -1 };
+                bool read = false;
 
-                double min = m.MatchPercent / 100.0;
-                var result = ImageMatcher.Find(frame, t.Template, e.Presence.Threshold(min));
+                // Look where it was last found first: a small box costs a fraction of a millisecond.
+                // The whole area is still searched regularly, so an icon that shows up somewhere else is found too.
+                if (!e.LastHit.IsEmpty)
+                {
+                    int margin = Math.Max(24, Math.Max(t.MaxWidth, t.MaxHeight) / 2);
+                    var roi = Rectangle.Intersect(area, Rectangle.Inflate(e.LastHit, margin, margin));
+                    if (roi.Width >= t.MaxWidth && roi.Height >= t.MaxHeight)
+                    {
+                        var src = Frame(frames, roi, own, m.FastCapture);
+                        if (src != null)
+                        {
+                            read = true;
+                            result = Offset(ImageMatcher.FindAny(src, t.Templates, min, m.Tolerant), roi);
+                        }
+                    }
+                }
+                long fullEvery = Math.Max(m.ScanMs, 600);
+                if (!result.Found && (!read || now - e.LastFullMs >= fullEvery))
+                {
+                    var src = Frame(frames, area, own, m.FastCapture);
+                    if (src != null)
+                    {
+                        read = true;
+                        e.LastFullMs = now;
+                        var full = Offset(ImageMatcher.FindAny(src, t.Templates, min, m.Tolerant), area);
+                        if (full.Found || full.Score > result.Score) result = full;
+                    }
+                }
+                if (!read) { status[m.Id] = "Can't read the screen right now (locked screen or a Windows prompt?)."; continue; }
+                if (result.Found) e.LastHit = new Rectangle(result.X, result.Y, result.Width, result.Height);
                 int change = e.Presence.Update(result.Found);
                 Track(m, e, result, now);
 
@@ -277,14 +326,33 @@ namespace AutoClicker
                 string best = result.Score < 0 ? "under " + Math.Max(50, m.MatchPercent - 12) + "%" : Pct(result.Score);
                 string pressed = e.LastFireMs >= 0 ? " Last press " + Secs(now - e.LastFireMs) + " ago." : "";
                 if (e.Presence.Visible)
-                    status[i] = "Seen for " + Secs(now - e.SeenSinceMs) + " (match " + best + ")." + pressed +
+                    status[m.Id] = "Seen for " + Secs(now - e.SeenSinceMs) + " (match " + best + ")." + pressed +
                         (m.RepressMs > 0 && once ? " Presses again if it stays." : " Waiting for it to go away.");
                 else
-                    status[i] = "Watching. Best match right now: " + best + " (needs " + m.MatchPercent + "%)." + pressed;
+                    status[m.Id] = "Watching. Best match right now: " + best + " (needs " + m.MatchPercent + "%)." + pressed;
             }
 
-            _status = status;
-            return (int)Math.Max(5, nextDue - _clock.ElapsedMilliseconds);
+            return nextDue;
+        }
+
+        /// <summary>Moves a match found inside <paramref name="rect"/> to screen coordinates.</summary>
+        private static MatchResult Offset(MatchResult r, Rectangle rect)
+        {
+            if (r.Score >= 0) { r.X += rect.X; r.Y += rect.Y; }
+            return r;
+        }
+
+        /// <summary>One capture per rectangle per round, shared by every macro that looks there.</summary>
+        private LockedBitmap Frame(Dictionary<string, LockedBitmap> frames, Rectangle rect, Rectangle own, bool fast)
+        {
+            string key = rect.ToString() + (fast ? "f" : "");
+            LockedBitmap src;
+            if (!frames.TryGetValue(key, out src))
+            {
+                src = Capture(rect, own, fast);
+                frames[key] = src;
+            }
+            return src;
         }
 
         private void TryFire(MacroRunner r, Entry e, long now)
@@ -293,7 +361,8 @@ namespace AutoClicker
             e.NeedFire = false;
             e.LastFireMs = now;
             e.Presses++;
-            ImageLog.Write(r.Macro.Name + ": pressed " + KeyNames.Name(r.Macro.OutputKey) + " (press #" + e.Presses + ").");
+            ImageLog.Write(r.Macro.Name + ": pressed " + KeyNames.Name(r.Macro.OutputKey) + " (press #" + e.Presses + ")." +
+                (ForegroundApp.ForegroundBlocksInput() ? " Warning: the active app runs as administrator, so Windows blocks this press. Run Curad as administrator." : ""));
         }
 
         /// <summary>Collects match scores and writes a one-line summary to the log every minute.</summary>
@@ -338,22 +407,40 @@ namespace AutoClicker
             return r.Width > 0 && r.Height > 0 ? r : all;
         }
 
-        private CachedTemplate GetTemplate(string path)
+        private CachedTemplate GetTemplates(string path, bool anySize, long now)
         {
+            string key = path + "|" + anySize;
             CachedTemplate c;
+            // The file's date is checked every few seconds, not on every check.
+            if (_templates.TryGetValue(key, out c) && now - c.CheckedMs < 3000) return c;
+
             DateTime stamp;
             try { stamp = File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MinValue; }
             catch { stamp = DateTime.MinValue; }
+            if (c != null && c.Stamp == stamp) { c.CheckedMs = now; return c; }
 
-            if (_templates.TryGetValue(path, out c) && c.Stamp == stamp) return c;
-            c = new CachedTemplate { Stamp = stamp };
+            c = new CachedTemplate { Stamp = stamp, CheckedMs = now };
             if (stamp == DateTime.MinValue) c.Error = "Image file not found. Pick the image again.";
             else
             {
-                try { c.Template = new MatchTemplate(LoadPixels(path)); }
+                try
+                {
+                    var img = LoadPixels(path);
+                    var list = new List<MatchTemplate> { new MatchTemplate(img) };
+                    if (anySize)
+                        foreach (double scale in OtherSizes)
+                        {
+                            if (scale == 1.0) continue;
+                            int w = (int)Math.Round(img.Width * scale), h = (int)Math.Round(img.Height * scale);
+                            try { list.Add(new MatchTemplate(img.Resize(w, h))); } catch { /* too small at this size */ }
+                        }
+                    c.Templates = list;
+                    c.MaxWidth = list.Max(x => x.Width); c.MaxHeight = list.Max(x => x.Height);
+                    c.MinWidth = list.Min(x => x.Width); c.MinHeight = list.Min(x => x.Height);
+                }
                 catch (Exception ex) { c.Error = "Can't use this image: " + ex.Message; }
             }
-            _templates[path] = c;
+            _templates[key] = c;
             return c;
         }
 
@@ -389,12 +476,12 @@ namespace AutoClicker
             finally { bmp.UnlockBits(data); }
         }
 
-        private PixelImage Capture(Rectangle area, Rectangle own)
+        private LockedBitmap Capture(Rectangle area, Rectangle own, bool fast)
         {
             CaptureBuffer buf;
             if (!_buffers.TryGetValue(area, out buf))
             {
-                if (_buffers.Count >= 8)
+                if (_buffers.Count >= 12)
                 {
                     // Areas changed a lot (resolution switches, edits): start over rather than keep old buffers.
                     foreach (var b in _buffers.Values) b.Bitmap.Dispose();
@@ -403,26 +490,40 @@ namespace AutoClicker
                 buf = new CaptureBuffer { Bitmap = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppArgb) };
                 _buffers[area] = buf;
             }
-            try
+            bool done = false;
+            if (fast)
             {
-                using (var g = Graphics.FromImage(buf.Bitmap))
-                    g.CopyFromScreen(area.Location, Point.Empty, area.Size, CopyPixelOperation.SourceCopy);
-                if (_captureFailing) { _captureFailing = false; ImageLog.Write("Screen capture works again."); }
+                done = _dxgi.TryCapture(area, buf.Bitmap);
+                string problem = done ? null : _dxgi.LastError;
+                if (problem != _dxgiProblem)
+                {
+                    ImageLog.Write(problem == null ? "Fast capture working." : "Fast capture unavailable (" + problem + "). Using normal capture.");
+                    _dxgiProblem = problem;
+                }
             }
-            catch (Exception ex)
+            if (!done)
             {
-                // e.g. the lock screen or a UAC prompt is up
-                if (!_captureFailing) { _captureFailing = true; ImageLog.Write("Can't capture the screen: " + ex.Message); }
-                return null;
+                try
+                {
+                    using (var g = Graphics.FromImage(buf.Bitmap))
+                        g.CopyFromScreen(area.Location, Point.Empty, area.Size, CopyPixelOperation.SourceCopy);
+                    if (_captureFailing) { _captureFailing = false; ImageLog.Write("Screen capture works again."); }
+                }
+                catch (Exception ex)
+                {
+                    // e.g. the lock screen or a UAC prompt is up
+                    if (!_captureFailing) { _captureFailing = true; ImageLog.Write("Can't capture the screen: " + ex.Message); }
+                    return null;
+                }
             }
-            var frame = ToPixels(buf.Bitmap, buf.Pixels);
-            buf.Pixels = frame.Px;
             if (!own.IsEmpty)
             {
                 var hit = Rectangle.Intersect(own, area);
-                if (!hit.IsEmpty) frame.Fill(hit.X - area.X, hit.Y - area.Y, hit.Width, hit.Height, unchecked((int)0xFF000000));
+                if (!hit.IsEmpty)
+                    using (var g = Graphics.FromImage(buf.Bitmap))
+                        g.FillRectangle(Brushes.Black, hit.X - area.X, hit.Y - area.Y, hit.Width, hit.Height);
             }
-            return frame;
+            return new LockedBitmap(buf.Bitmap);
         }
 
         public void Dispose()
