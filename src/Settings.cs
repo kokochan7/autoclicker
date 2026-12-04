@@ -103,13 +103,11 @@ namespace AutoClicker
             sb.AppendLine("[macro]");
             sb.AppendLine("name=" + Escape(m.Name));
             sb.AppendLine("enabled=" + (m.Enabled ? "true" : "false"));
-            sb.AppendLine("trigger=" + m.TriggerKey.ToString(CultureInfo.InvariantCulture));
             sb.AppendLine("output=" + m.OutputKey.ToString(CultureInfo.InvariantCulture));
             sb.AppendLine("delay_ms=" + m.DelayMs.ToString(CultureInfo.InvariantCulture));
             sb.AppendLine("hold_ms=" + m.HoldMs.ToString(CultureInfo.InvariantCulture));
             sb.AppendLine("mode=" + m.Mode);
             sb.AppendLine("repeat_count=" + m.RepeatCount.ToString(CultureInfo.InvariantCulture));
-            sb.AppendLine("block_trigger=" + (m.BlockTrigger ? "true" : "false"));
             sb.AppendLine("source=" + m.Source);
             sb.AppendLine("image=" + Escape(ToStoredImagePath(m.ImagePath)));
             sb.AppendLine("match_percent=" + m.MatchPercent.ToString(CultureInfo.InvariantCulture));
@@ -224,9 +222,44 @@ namespace AutoClicker
                 p.Macros.Add(m);
             }
             s.Profiles.InsertRange(0, byApp);
+            MoveTriggersToMasterKeys(s.Profiles);
             s.EnsureProfile();
             foreach (var p in s.Profiles) p.Normalize();
             return s;
+        }
+
+        /// <summary>
+        /// Files from before master keys gave each key macro its own trigger key. The profile's master key is
+        /// now the only trigger, so: a profile without one takes its first key macro's trigger, and key macros
+        /// with a different trigger move to a new profile with that key as its master key, so every key still
+        /// starts the same macros.
+        /// </summary>
+        private static void MoveTriggersToMasterKeys(List<Profile> profiles)
+        {
+            for (int i = 0; i < profiles.Count; i++)
+            {
+                var p = profiles[i];
+                var keyed = p.Macros.Where(m => m.Source == TriggerSource.Key && m.TriggerKey != 0 && m.TriggerKey != KeyNames.VK_LBUTTON).ToList();
+                if (keyed.Count == 0) continue;
+                bool assigned = false;
+                if (p.ToggleKey == 0) { p.ToggleKey = keyed[0].TriggerKey; assigned = true; }
+                // Key macros used to wait for their key; now the key switches the profile, so a profile of only
+                // key macros starts off and the first press starts them, as before.
+                if (assigned && !p.Macros.Any(m => m.Source == TriggerSource.Image)) p.Enabled = false;
+                foreach (var group in keyed.Where(m => m.TriggerKey != p.ToggleKey).GroupBy(m => m.TriggerKey).ToList())
+                {
+                    var np = new Profile
+                    {
+                        Name = p.Name + " (" + KeyNames.Name(group.Key) + ")",
+                        AppName = p.AppName,
+                        ToggleKey = group.Key,
+                        Beep = p.Beep,
+                        Enabled = false,
+                    };
+                    foreach (var m in group) { p.Macros.Remove(m); np.Macros.Add(m); }
+                    profiles.Insert(++i, np);
+                }
+            }
         }
 
         private const string ImagesPrefix = "@images\\";

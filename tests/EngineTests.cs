@@ -204,8 +204,9 @@ public class SettingsTests
     public void RoundTrip_KeepsEverything()
     {
         var s = new AppSettings { MacrosOn = false };
-        s.AddMacro(new Macro { Name = "Spam E = fast\\nice\nline", TriggerKey = 0x05, OutputKey = 0x45, DelayMs = 200, HoldMs = 15, Mode = PlaybackMode.Queue, RepeatCount = 7, BlockTrigger = false, Enabled = false });
-        s.AddMacro(new Macro { Name = "Two", TriggerKey = 0x75, OutputKey = 0x01, Mode = PlaybackMode.WhileHeld });
+        s.Profiles.Add(new Profile { ToggleKey = 0x05 });
+        s.AddMacro(new Macro { Name = "Spam E = fast\\nice\nline", OutputKey = 0x45, DelayMs = 200, HoldMs = 15, Mode = PlaybackMode.Queue, RepeatCount = 7, BlockTrigger = false, Enabled = false });
+        s.AddMacro(new Macro { Name = "Two", OutputKey = 0x01, Mode = PlaybackMode.WhileHeld });
         var back = AppSettings.Parse(s.Serialize());
         Assert.False(back.MacrosOn);
         Assert.Equal(2, back.AllMacros.Count);
@@ -217,7 +218,7 @@ public class SettingsTests
         Assert.Equal(15, a.HoldMs);
         Assert.Equal(PlaybackMode.Queue, a.Mode);
         Assert.Equal(7, a.RepeatCount);
-        Assert.False(a.BlockTrigger);
+        Assert.True(a.BlockTrigger); // the master key never reaches the app
         Assert.False(a.Enabled);
         Assert.Equal(PlaybackMode.WhileHeld, back.AllMacros[1].Mode);
     }

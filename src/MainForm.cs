@@ -3,13 +3,14 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace AutoClicker
 {
     internal sealed class MainForm : Form
     {
-        private enum CaptureTarget { None, Trigger, Output, Toggle }
+        private enum CaptureTarget { None, Output, Toggle }
 
         private readonly AppSettings _settings;
         private readonly string _settingsPath;
@@ -46,12 +47,11 @@ namespace AutoClicker
         private Label _emptyLabel;
         private TextBox _name;
         private CheckBox _enabled;
-        private FlatButton _triggerButton, _outputButton;
+        private FlatButton _outputButton;
         private DarkCombo _mode;
         private NumericUpDown _repeat, _delay, _hold;
         private Label _repeatLabel, _modeHelp, _warning;
-        private CheckBox _block;
-        private Label _triggerLabel, _outputLabel;
+        private Label _outputLabel;
 
         // App filter
         private DarkCombo _app;
@@ -89,7 +89,7 @@ namespace AutoClicker
             "Play once",
             "Play multiple times",
             "Toggle continuous playback on/off",
-            "Play while assigned key is pressed",
+            "Play while the master key is held",
             "Queue",
         };
 
@@ -292,14 +292,9 @@ namespace AutoClicker
             AddRow(grid, "In profile", _moveProfile);
 
             _source = new DarkCombo { Width = S(300) };
-            _source.Items.AddRange(new object[] { "A key or mouse button is pressed", "An image appears on screen" });
+            _source.Items.AddRange(new object[] { "The profile's master key is pressed", "An image appears on screen" });
             _source.SelectedIndexChanged += (s, e) => Changed();
             AddRow(grid, "Start when", _source);
-
-            _triggerButton = Theme.MakeButton("");
-            _triggerButton.Width = S(300);
-            _triggerButton.Click += (s, e) => BeginCapture(CaptureTarget.Trigger);
-            _triggerLabel = AddRow(grid, "Trigger key", _triggerButton);
 
             BuildImageRows(grid);
 
@@ -324,10 +319,6 @@ namespace AutoClicker
             _hold = Theme.MakeNumber(0, Macro.MaxHoldMs);
             _hold.ValueChanged += (s, e) => Changed();
             AddRow(grid, "Hold each press (ms)", _hold);
-
-            _block = Theme.MakeCheck("Block the trigger key's normal action");
-            _block.CheckedChanged += (s, e) => Changed();
-            AddRow(grid, "", _block);
 
             _modeHelp = new Label { AutoSize = true, MaximumSize = new Size(S(480), 0), Font = Theme.Body, ForeColor = Theme.Dim, Margin = new Padding(0, S(14), 0, S(4)) };
             grid.Controls.Add(_modeHelp, 0, grid.RowCount);
@@ -404,9 +395,9 @@ namespace AutoClicker
             var toggleRow = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty, BackColor = Theme.Panel };
             toggleRow.Controls.Add(_toggleButton);
             toggleRow.Controls.Add(_toggleClearButton);
-            AddRow(grid, "On/off key", toggleRow);
+            AddRow(grid, "Master key", toggleRow);
 
-            _beep = Theme.MakeCheck("Beep when the key switches it on or off");
+            _beep = Theme.MakeCheck("Beep when the master key switches it on or off");
             _beep.CheckedChanged += (s, e) => ProfileChanged();
             AddRow(grid, "", _beep);
 
@@ -651,15 +642,24 @@ namespace AutoClicker
             string sub;
             if (m.Source == TriggerSource.Image)
                 sub = !m.IsComplete ? "Image or key not set yet"
-                    : "Image  >  " + KeyNames.Name(m.OutputKey) + (m.Mode == PlaybackMode.PlayOnce ? "  once" : "  every " + m.DelayMs + " ms");
+                    : "Image  >  " + KeyNames.Name(m.OutputKey) + PlaybackSummary(m);
             else
-                sub = m.IsComplete
-                    ? KeyNames.Name(m.TriggerKey) + "  >  " + KeyNames.Name(m.OutputKey) + "  every " + m.DelayMs + " ms"
-                    : "Keys not set yet";
-            if (m.Source == TriggerSource.Key && m.TriggerKey != 0 && CurrentProfile != null && m.TriggerKey == CurrentProfile.ToggleKey)
-                sub += "  ·  on/off key";
+                sub = m.TriggerKey == 0 ? "Set the profile's master key"
+                    : m.OutputKey == 0 ? "Key to press not set yet"
+                    : "Master key  >  " + KeyNames.Name(m.OutputKey) + PlaybackSummary(m);
             if (!m.Enabled) sub = "Off  ·  " + sub;
             TextRenderer.DrawText(e.Graphics, sub, Theme.Small, subRect, Theme.Dim, TextFormatFlags.EndEllipsis | TextFormatFlags.Left);
+        }
+
+        private static string PlaybackSummary(Macro m)
+        {
+            switch (m.Mode)
+            {
+                case PlaybackMode.PlayOnce: return "  once";
+                case PlaybackMode.PlayMultipleTimes:
+                case PlaybackMode.Queue: return "  ×" + m.RepeatCount;
+                default: return "  every " + m.DelayMs + " ms";
+            }
         }
 
         private static Macro NewDefaultMacro() => new Macro
@@ -718,7 +718,6 @@ namespace AutoClicker
                 _repeat.Value = m.RepeatCount;
                 _delay.Value = m.DelayMs;
                 _hold.Value = m.HoldMs;
-                _block.Checked = m.BlockTrigger;
                 _source.SelectedIndex = (int)m.Source;
                 _match.Value = m.MatchPercent;
                 _scan.Value = m.ScanMs;
@@ -762,7 +761,6 @@ namespace AutoClicker
             m.RepeatCount = (int)_repeat.Value;
             m.DelayMs = (int)_delay.Value;
             m.HoldMs = (int)_hold.Value;
-            m.BlockTrigger = _block.Checked;
             RefreshProfileText();
             RefreshEditorText();
             _list.Invalidate();
@@ -775,11 +773,9 @@ namespace AutoClicker
             if (m == null) return;
             if (_capture == CaptureTarget.None)
             {
-                _triggerButton.Text = m.TriggerKey == 0 ? "Click, then press a key or mouse button" : KeyNames.Name(m.TriggerKey);
                 _outputButton.Text = m.OutputKey == 0 ? "Click, then press a key or mouse button" : KeyNames.Name(m.OutputKey);
             }
             bool image = m.Source == TriggerSource.Image;
-            SetRowVisible(_triggerLabel, _triggerButton, !image);
             SetRowVisible(_imageLabel, _imageRow, image);
             SetRowVisible(_matchLabel, _match, image);
             SetRowVisible(_scanLabel, _scan, image);
@@ -788,8 +784,7 @@ namespace AutoClicker
             bool once = m.Mode == PlaybackMode.PlayOnce || m.Mode == PlaybackMode.PlayMultipleTimes;
             SetRowVisible(_repressLabel, _repress, image && once);
             SetRowVisible(_optionsLabel, _optionsRow, image);
-            _block.Visible = !image;
-            _outputLabel.Text = image && m.Mode == PlaybackMode.PlayOnce ? "Key to press" : "Key to repeat";
+            _outputLabel.Text = m.Mode == PlaybackMode.PlayOnce ? "Key to press" : "Key to repeat";
             _areaText.Text = m.HasArea ? "Area " + m.AreaWidth + " × " + m.AreaHeight + " at (" + m.AreaX + ", " + m.AreaY + ")" : "Whole screen (all monitors)";
             _clearAreaButton.Enabled = m.HasArea;
             if (image) UpdateImageStatus();
@@ -798,39 +793,32 @@ namespace AutoClicker
             _repeat.Enabled = usesCount;
             _repeatLabel.ForeColor = usesCount ? Theme.Dim : Theme.Border;
 
-            string trig = m.TriggerKey == 0 ? "the trigger" : KeyNames.Name(m.TriggerKey);
+            string trig = m.TriggerKey == 0 ? "the master key (not set yet: set it on the profile above)" : "the master key (" + KeyNames.Name(m.TriggerKey) + ")";
             string outKey = m.OutputKey == 0 ? "the key" : KeyNames.Name(m.OutputKey);
             if (image) _modeHelp.Text = ImageHelp(m, outKey);
             else switch (m.Mode)
             {
                 case PlaybackMode.PlayOnce:
-                    _modeHelp.Text = "Each press of " + trig + " plays " + outKey + " once."; break;
+                    _modeHelp.Text = "When " + trig + " switches the profile on, " + outKey + " is pressed once."; break;
                 case PlaybackMode.PlayMultipleTimes:
-                    _modeHelp.Text = "Each press of " + trig + " plays " + outKey + " " + m.RepeatCount + " times, " + m.DelayMs + " ms apart. Pressing it again while it plays does nothing."; break;
+                    _modeHelp.Text = "When " + trig + " switches the profile on, " + outKey + " is pressed " + m.RepeatCount + " times, " + m.DelayMs + " ms apart."; break;
                 case PlaybackMode.Toggle:
-                    _modeHelp.Text = "Press " + trig + " to start repeating " + outKey + " every " + m.DelayMs + " ms. Press it again to stop."; break;
+                    _modeHelp.Text = "When " + trig + " switches the profile on, " + outKey + " repeats every " + m.DelayMs + " ms until the next press switches the profile off."; break;
                 case PlaybackMode.WhileHeld:
-                    _modeHelp.Text = "Hold " + trig + " to repeat " + outKey + " every " + m.DelayMs + " ms. Let go to stop."; break;
+                    _modeHelp.Text = "When " + trig + " switches the profile on, " + outKey + " repeats every " + m.DelayMs + " ms for as long as you hold the key down."; break;
                 case PlaybackMode.Queue:
-                    _modeHelp.Text = "Each press of " + trig + " adds " + m.RepeatCount + " presses of " + outKey + " to a queue. Queued presses play in order, " + m.DelayMs + " ms apart."; break;
+                    _modeHelp.Text = "When " + trig + " switches the profile on, " + m.RepeatCount + " presses of " + outKey + " are queued and played " + m.DelayMs + " ms apart."; break;
             }
+            if (!image) _modeHelp.Text += " Every key macro in this profile starts with the same press.";
 
             if (m.HasApp)
                 _modeHelp.Text += "\n\nOnly works while " + m.AppName + " is the active window (set on the profile). " + (image
                     ? "The screen isn't checked while another app is in front, and anything playing pauses."
-                    : "In other apps the trigger key does its normal job, and anything playing pauses.");
+                    : "In other apps the master key does its normal job, and anything playing pauses.");
             var warnings = new List<string>();
             if (image && !string.IsNullOrEmpty(m.ImagePath) && !File.Exists(m.ImagePath)) warnings.Add("The image file is missing. Capture or load it again.");
             if (m.HoldMs >= m.DelayMs) warnings.Add("Hold time is as long as the delay, so each press is shortened to " + m.EffectiveHoldMs + " ms.");
-            bool masterKey = !image && m.TriggerKey != 0 && CurrentProfile != null && CurrentProfile.ToggleKey == m.TriggerKey;
-            if (masterKey)
-                _modeHelp.Text += "\n\n" + trig + " is also this profile's on/off key, so it works as one key for everything: " +
-                    "the press that switches the profile on also starts this macro, and the press that switches it off stops everything.";
-            // Sharing the profile's on/off key is on purpose (one key for everything), so it isn't warned about.
-            if (!masterKey)
-                foreach (var other in _settings.AllMacros)
-                    if (!image && other != m && other.Source == TriggerSource.Key && other.Enabled && m.Enabled && other.TriggerKey != 0 && other.TriggerKey == m.TriggerKey && AppsOverlap(m.AppName, other.AppName))
-                    { warnings.Add("\"" + other.Name + "\" uses the same trigger key, so both will play."); break; }
+            if (!image && m.TriggerKey == 0) warnings.Add("This profile has no master key yet, so this macro can't start. Set one at the top.");
             _warning.Text = string.Join("\n", warnings);
             _warning.Visible = warnings.Count > 0;
         }
@@ -1016,7 +1004,7 @@ namespace AutoClicker
             CancelCapture();
             _engine.StopAll();
             _capture = target;
-            var b = target == CaptureTarget.Trigger ? _triggerButton : (target == CaptureTarget.Toggle ? _toggleButton : _outputButton);
+            var b = target == CaptureTarget.Toggle ? _toggleButton : _outputButton;
             b.Primary = true;
             b.Text = "Press a key or mouse button (Esc to cancel)";
             b.Invalidate();
@@ -1029,16 +1017,16 @@ namespace AutoClicker
             if (target == CaptureTarget.Toggle && vk != 0 && CurrentProfile != null)
             {
                 CurrentProfile.ToggleKey = vk;
+                CurrentProfile.Sync(); // it's the trigger of every key macro in the profile
+                FillProfileCombo();
                 ScheduleSave();
             }
             else if (m != null && vk != 0)
             {
-                if (target == CaptureTarget.Trigger) m.TriggerKey = vk;
-                else if (target == CaptureTarget.Output) m.OutputKey = vk;
+                if (target == CaptureTarget.Output) m.OutputKey = vk;
                 ScheduleSave();
             }
-            _triggerButton.Primary = _outputButton.Primary = _toggleButton.Primary = false;
-            _triggerButton.Invalidate();
+            _outputButton.Primary = _toggleButton.Primary = false;
             _outputButton.Invalidate();
             _toggleButton.Invalidate();
             RefreshProfileText();
@@ -1057,7 +1045,7 @@ namespace AutoClicker
 
         private static bool AppsOverlap(string a, string b) => string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b) || Macro.SameApp(a, b);
 
-        /// <summary>A profile in the pickers, showing whether it is off and its on/off key.</summary>
+        /// <summary>A profile in the pickers, showing whether it is off and its master key.</summary>
         private sealed class ProfileItem
         {
             public string Text;
@@ -1160,24 +1148,22 @@ namespace AutoClicker
             _toggleClearButton.Enabled = p.ToggleKey != 0;
             _beep.Visible = p.ToggleKey != 0;
 
-            int n = p.Macros.Count;
-            string macros = n == 1 ? "its 1 macro" : "all " + n + " of its macros";
+            int keyMacros = p.Macros.Count(m => m.Source == TriggerSource.Key);
+            int imageMacros = p.Macros.Count(m => m.Source == TriggerSource.Image);
             var help = new List<string>();
             if (p.ToggleKey != 0)
             {
                 string key = KeyNames.Name(p.ToggleKey);
-                help.Add("Press " + key + (p.HasApp ? " while " + p.AppName + " is in front" : " in any app") +
-                         " to switch this profile and " + macros + " on or off, image checks included. The key itself doesn't reach the app.");
-                var started = p.Macros.FindAll(m => m.Source == TriggerSource.Key && m.Enabled && m.TriggerKey == p.ToggleKey);
-                if (started.Count > 0)
-                    help.Add("It's also the trigger key of " + string.Join(", ", started.ConvertAll(m => "\"" + m.Name + "\"")) +
-                             ", so the press that switches the profile on starts " + (started.Count == 1 ? "it" : "them") +
-                             " too, and the next press switches everything off.");
-                else if (p.Macros.Exists(m => m.Source == TriggerSource.Key))
-                    help.Add("To start a key macro with the same press, set its trigger key to " + key + " too.");
+                var parts = new List<string>();
+                if (keyMacros > 0) parts.Add("starts " + (keyMacros == 1 ? "its key macro" : "all " + keyMacros + " key macros"));
+                if (imageMacros > 0) parts.Add("starts watching for " + (imageMacros == 1 ? "its image" : "its " + imageMacros + " images"));
+                help.Add("The master key is the one key for this profile. Press " + key + (p.HasApp ? " while " + p.AppName + " is in front" : " in any app") +
+                         " to switch the profile on" + (parts.Count > 0 ? ", which " + string.Join(" and ", parts) : "") +
+                         ". Press it again to switch everything off. The key itself doesn't reach the app.");
             }
             else
-                help.Add("Set an on/off key to switch this profile and " + macros + " on or off with one press.");
+                help.Add("Set a master key: one key that switches this profile on (starting its macros) and off again." +
+                         (keyMacros > 0 ? " Key macros can't start without it." : ""));
             help.Add(p.HasApp
                 ? "Every macro in this profile only works while " + p.AppName + " is the active window."
                 : "The macros in this profile work in every app. Pick an app to limit them to it.");
@@ -1188,13 +1174,13 @@ namespace AutoClicker
             {
                 foreach (var other in _settings.Profiles)
                     if (other != p && other.ToggleKey == p.ToggleKey && AppsOverlap(other.AppName, p.AppName))
-                    { warnings.Add("\"" + ProfileLabel(other) + "\" uses the same on/off key, so both switch together."); break; }
+                    { warnings.Add("\"" + ProfileLabel(other) + "\" uses the same master key, so both switch together."); break; }
             }
             _profileWarning.Text = string.Join("\n", warnings);
             _profileWarning.Visible = warnings.Count > 0;
         }
 
-        /// <summary>The on/off key flipped a profile (already applied in the engine). Show it, save it, beep.</summary>
+        /// <summary>The master key flipped a profile (already applied in the engine). Show it, save it, beep.</summary>
         private void OnProfileToggled(string id, bool on)
         {
             var p = _settings.Profiles.Find(x => x.Id == id);
@@ -1332,7 +1318,7 @@ namespace AutoClicker
                 return;
             }
             int playing = _engine.PlayingCount;
-            string s = _engine.On ? "Macros are on" : "Macros are off: trigger keys work normally";
+            string s = _engine.On ? "Macros are on" : "Macros are off: master keys work normally";
             if (_engine.On)
             {
                 var off = new List<string>();

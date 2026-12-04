@@ -43,7 +43,10 @@ namespace AutoClicker
         public string Name = "New macro";
         public bool Enabled = true;
 
-        /// <summary>Virtual-key code of the trigger. Mouse buttons use VK 2, 4, 5, 6.</summary>
+        /// <summary>
+        /// Virtual-key code of the trigger. Mouse buttons use VK 2, 4, 5, 6. Comes from the profile's master key
+        /// (see <see cref="Profile.Sync"/>); it isn't saved per macro.
+        /// </summary>
         public int TriggerKey;
 
         /// <summary>Virtual-key code that gets played. Mouse buttons use VK 1, 2, 4, 5, 6.</summary>
@@ -181,23 +184,26 @@ namespace AutoClicker
     }
 
     /// <summary>
-    /// A group of macros that share one app and one on/off key. Pressing the key switches every macro in
-    /// the profile on or off at once (image checks included).
+    /// A group of macros that share one app and one master key. The master key is the only trigger: a press
+    /// that switches the profile on starts all of its key macros (and image checks), and the next press
+    /// switches the profile off and stops everything.
     /// </summary>
     public sealed class Profile
     {
         public string Name = "Default";
 
-        /// <summary>Whether the profile's macros work right now. The on/off key flips it; it is saved.</summary>
+        /// <summary>Whether the profile's macros work right now. The master key flips it; it is saved.</summary>
         public bool Enabled = true;
 
         /// <summary>Every macro in the profile only works while this app is in front. Empty = any app.</summary>
         public string AppName = "";
 
-        /// <summary>Key or mouse button that switches the whole profile on or off. 0 = none.</summary>
+        /// <summary>
+        /// The master key: switches the whole profile on or off, and is the trigger of every key macro in it. 0 = none.
+        /// </summary>
         public int ToggleKey;
 
-        /// <summary>Beep when the on/off key switches the profile, so you can tell without looking.</summary>
+        /// <summary>Beep when the master key switches the profile, so you can tell without looking.</summary>
         public bool Beep = true;
 
         /// <summary>Identifies the profile for the running session (not saved).</summary>
@@ -207,13 +213,15 @@ namespace AutoClicker
 
         public bool HasApp => !string.IsNullOrEmpty(AppName);
 
-        /// <summary>Copies the profile's app and id onto its macros.</summary>
+        /// <summary>Copies the profile's app, id and master key onto its macros.</summary>
         public void Sync()
         {
             foreach (var m in Macros)
             {
                 m.AppName = AppName;
                 m.ProfileId = Id;
+                m.TriggerKey = ToggleKey;
+                m.BlockTrigger = true; // the master key never reaches the app
             }
         }
 
@@ -223,8 +231,8 @@ namespace AutoClicker
             AppName = Macro.CleanApp(AppName);
             if (ToggleKey == KeyNames.VK_LBUTTON) ToggleKey = 0; // would make the app's own window unclickable
             if (Macros == null) Macros = new List<Macro>();
-            Sync();
             foreach (var m in Macros) m.Normalize();
+            Sync();
         }
 
         /// <summary>A profile name for an app: "game.exe" becomes "game".</summary>

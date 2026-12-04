@@ -1,32 +1,33 @@
 # Curad
 
-A small Windows 10/11 app that repeats a key or mouse click when you press a trigger key, or when a chosen icon shows up on screen, with a delay you set in milliseconds. It works with any keyboard, including the SteelSeries Apex 3, and doesn't need SteelSeries GG or any other vendor software running.
+A small Windows 10/11 app that repeats a key or mouse click when you press a master key, or when a chosen icon shows up on screen, with a delay you set in milliseconds. It works with any keyboard, including the SteelSeries Apex 3, and doesn't need SteelSeries GG or any other vendor software running.
 
 It is one small (under 100 KB) `.exe` with nothing to install. It uses .NET Framework 4.8, which is already part of Windows 10 and 11.
 
 ## Using it
 
 1. Double-click `Curad.exe`. The first time, Windows may show "Windows protected your PC" because the file isn't signed. Click **More info**, then **Run anyway**.
-2. Pick the macro on the left (or click **+ New**). Macros are grouped into profiles; see below.
-3. Click **Trigger key** and press the key or mouse button that starts the macro. Any key works, plus right, middle, and the two side mouse buttons.
+2. Pick a profile at the top left. Under **Master key**, click the button and press the key or mouse button that will start and stop the profile. Any key works, plus right, middle, and the two side mouse buttons.
+3. Pick a macro in the list (or click **+ New**).
 4. Click **Key to repeat** and press the key or mouse button to play.
 5. Choose a **Playback option** and set **Delay between presses (ms)**.
+6. Press the master key to start every macro in the profile. Press it again to stop them all.
 
-Changes save automatically. Closing the window keeps the app running in the system tray; right-click the tray icon to turn macros off or exit. The **MACROS ON / OFF** button turns every macro off at once, and the trigger keys go back to normal.
+Changes save automatically. Closing the window keeps the app running in the system tray; right-click the tray icon to turn macros off or exit. The **MACROS ON / OFF** button turns every macro off at once, and the master keys go back to normal.
 
 ## Playback options
 
-| Option | What a trigger press does |
+| Option | What happens when the master key switches the profile on |
 | --- | --- |
 | Play once | Plays the key once. |
 | Play multiple times | Plays the key the set number of times, delay apart. |
-| Toggle continuous playback on/off | Starts repeating. The next press stops it. |
-| Play while assigned key is pressed | Repeats while you hold the trigger, stops when you let go. |
+| Toggle continuous playback on/off | Repeats until the next press switches the profile off. |
+| Play while the master key is held | Repeats while you keep the master key held down, stops when you let go. |
 | Queue | Adds the set number of presses to a queue that plays in order. |
 
 **Hold each press (ms)** is how long each key stays down. Some games miss presses shorter than about 15 to 30 ms. It is always kept shorter than the delay.
 
-**Block the trigger key's normal action** stops the trigger key from also doing its usual job while macros are on.
+The master key never reaches the game while it is in use, so pick a key the game doesn't need.
 
 ## Profiles
 
@@ -35,16 +36,15 @@ Macros are grouped into **profiles**, for example one per game. Pick a profile a
 Everything set on a profile applies to all of its macros:
 
 - **Only in app**: the macros only work while that app is in front. Open the list and pick the game from the running apps, or click **Pick by clicking its window** and then click the game window. **Any app (whole PC)** means they work everywhere.
-- **On/off key**: one key or mouse button that switches the whole profile on or off, image checks included. It only works while the profile's app is in front (or anywhere, for an "any app" profile), and the key itself doesn't reach the game. A short beep tells you which way it went (high = on, low = off); untick **Beep** to turn that off. **None** removes the key.
-- **One key for everything**: give a key macro the same trigger key as the profile's on/off key. Then one press switches the profile on (image checks start) and starts that macro, and the next press switches the profile off and stops everything. Several macros can share it.
+- **Master key**: the one key for the profile. Macros don't have their own trigger keys any more. One press switches the profile on, which starts every key macro in it and starts watching for its images. The next press switches the profile off and stops everything. It only works while the profile's app is in front (or anywhere, for an "any app" profile), and the key itself doesn't reach the game. A short beep tells you which way it went (high = on, low = off); untick **Beep** to turn that off. **None** removes the key. To start some macros separately from others, put them in a different profile with its own master key.
 - **Profile is on**: the same switch, by hand. The state is remembered after a restart.
 
 While the profile's app isn't in front:
-- the trigger keys do their normal job and nothing plays,
+- the master key does its normal job and nothing plays,
 - image triggers stop checking the screen,
 - anything already playing (like a toggle) pauses, and picks up again when you switch back.
 
-Apps are matched by their file name (like `game.exe`), so it keeps working after the game restarts. Macros from earlier versions are put into profiles automatically: one "Default" profile for macros that worked in any app, and one profile per app for macros limited to an app, so they keep working exactly as before.
+Apps are matched by their file name (like `game.exe`), so it keeps working after the game restarts. Macros from earlier versions are put into profiles automatically: one "Default" profile for macros that worked in any app, and one profile per app for macros limited to an app, so they keep working the same way. Macros that had their own trigger key are grouped by that key: the key becomes the profile's master key, and macros with a different key move to their own profile named after the key (for example "Diablo IV (Mouse 4 (back))").
 
 ## Pressing a key when an icon appears
 
