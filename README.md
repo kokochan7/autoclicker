@@ -28,6 +28,17 @@ Changes save automatically. Closing the window keeps the app running in the syst
 
 **Block the trigger key's normal action** stops the trigger key from also doing its usual job while macros are on.
 
+## Limiting a macro to one app
+
+By default a macro works everywhere on the PC. To make it work only in your game, use **Only in app**: open the list and pick the game from the running apps, or click **Pick by clicking its window** and then click the game window.
+
+While another app is in front:
+- the trigger key does its normal job and nothing plays,
+- an image trigger stops checking the screen,
+- anything already playing (like a toggle) pauses, and picks up again when you switch back.
+
+Choose **Any app (whole PC)** to go back to working everywhere. Apps are matched by their file name (like `game.exe`), so it keeps working after the game restarts.
+
 ## Pressing a key when an icon appears
 
 A macro can start from a picture on screen instead of a key:

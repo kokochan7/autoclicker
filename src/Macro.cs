@@ -78,6 +78,28 @@ namespace AutoClicker
 
         public bool HasArea => AreaWidth > 0 && AreaHeight > 0;
 
+        /// <summary>Only work while this app is the active window, by file name like "game.exe". Empty = any app.</summary>
+        public string AppName = "";
+
+        public bool HasApp => !string.IsNullOrEmpty(AppName);
+
+        /// <summary>Compares app file names, ignoring case, folders and a missing ".exe".</summary>
+        public static bool SameApp(string a, string b)
+        {
+            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
+            return string.Equals(CleanApp(a), CleanApp(b), StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static string CleanApp(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "";
+            name = name.Trim();
+            int slash = Math.Max(name.LastIndexOf('\\'), name.LastIndexOf('/'));
+            if (slash >= 0) name = name.Substring(slash + 1);
+            if (name.Length > 0 && !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) name += ".exe";
+            return name;
+        }
+
         public bool IsComplete => OutputKey != 0 &&
             (Source == TriggerSource.Image ? !string.IsNullOrEmpty(ImagePath) : TriggerKey != 0);
 
@@ -93,6 +115,7 @@ namespace AutoClicker
             if (!Enum.IsDefined(typeof(PlaybackMode), Mode)) Mode = PlaybackMode.Toggle;
             if (!Enum.IsDefined(typeof(TriggerSource), Source)) Source = TriggerSource.Key;
             if (ImagePath == null) ImagePath = "";
+            AppName = CleanApp(AppName);
             MatchPercent = Clamp(MatchPercent, MinMatchPercent, MaxMatchPercent);
             ScanMs = Clamp(ScanMs, MinScanMs, MaxScanMs);
             if (AreaWidth <= 0 || AreaHeight <= 0) AreaX = AreaY = AreaWidth = AreaHeight = 0;

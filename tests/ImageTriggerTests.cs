@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Threading;
 using AutoClicker;
 using Xunit;
 using Xunit.Abstractions;
@@ -230,5 +231,91 @@ public class ImageTriggerTests
         Assert.Equal(Macro.MinMatchPercent, m.MatchPercent);
         Assert.Equal(Macro.MinScanMs, m.ScanMs);
         Assert.True(m.IsComplete);
+    }
+}
+
+public class AppFilterTests
+{
+    private const int Trigger = 0x75, Out = 0x45;
+
+    [Fact]
+    public void SameApp_IgnoresCaseFoldersAndExe()
+    {
+        Assert.True(Macro.SameApp("Game.EXE", "game.exe"));
+        Assert.True(Macro.SameApp(@"C:\Games\Foo\game.exe", "game"));
+        Assert.False(Macro.SameApp("game.exe", "notepad.exe"));
+        Assert.False(Macro.SameApp(null, "game.exe"));
+    }
+
+    [Fact]
+    public void KeyTrigger_OnlyFiresInItsApp_AndPassesThroughElsewhere()
+    {
+        string front = "notepad.exe";
+        var o = new FakeOutput();
+        var e = new MacroEngine(o, () => front);
+        e.SetMacros(new[] { new Macro { Name = "m", TriggerKey = Trigger, OutputKey = Out, Mode = PlaybackMode.PlayOnce, DelayMs = 20, HoldMs = 5, AppName = "game.exe" } });
+
+        Assert.False(e.HandleInput(Trigger, true));  // other app: not blocked, nothing plays
+        Assert.False(e.HandleInput(Trigger, false));
+        e.WaitAllIdle(2000);
+        Assert.Equal(0, o.Presses);
+
+        front = "GAME.exe";
+        Assert.True(e.HandleInput(Trigger, true));   // its app: blocked and plays
+        e.HandleInput(Trigger, false);
+        e.WaitAllIdle(2000);
+        Assert.Equal(1, o.Presses);
+    }
+
+    [Fact]
+    public void NoApp_MeansWholePc()
+    {
+        var o = new FakeOutput();
+        var e = new MacroEngine(o, () => "anything.exe");
+        e.SetMacros(new[] { new Macro { Name = "m", TriggerKey = Trigger, OutputKey = Out, Mode = PlaybackMode.PlayOnce, DelayMs = 20, HoldMs = 5 } });
+        e.HandleInput(Trigger, true); e.HandleInput(Trigger, false);
+        e.WaitAllIdle(2000);
+        Assert.Equal(1, o.Presses);
+    }
+
+    [Fact]
+    public void Toggle_PausesWhileAnotherAppIsInFront()
+    {
+        string front = "game.exe";
+        var o = new FakeOutput();
+        var e = new MacroEngine(o, () => front);
+        e.SetMacros(new[] { new Macro { Name = "m", TriggerKey = Trigger, OutputKey = Out, Mode = PlaybackMode.Toggle, DelayMs = 20, HoldMs = 2, AppName = "game.exe" } });
+        e.HandleInput(Trigger, true); e.HandleInput(Trigger, false);
+        Thread.Sleep(150);
+        front = "discord.exe";
+        Thread.Sleep(60); // let a press in flight finish
+        int before = o.Presses;
+        Thread.Sleep(200);
+        Assert.Equal(before, o.Presses);     // nothing typed into the other app
+        front = "game.exe";
+        Thread.Sleep(150);
+        Assert.True(o.Presses > before);     // carries on when back
+        e.StopAll(); e.WaitAllIdle(2000);
+        Assert.True(o.AllReleased);
+    }
+
+    [Fact]
+    public void ImageTrigger_IgnoredWhenAppNotInFront()
+    {
+        var o = new FakeOutput();
+        var e = new MacroEngine(o, () => "notepad.exe");
+        e.SetMacros(new[] { new Macro { Name = "m", Source = TriggerSource.Image, ImagePath = "x.png", OutputKey = Out, Mode = PlaybackMode.PlayOnce, DelayMs = 20, HoldMs = 5, AppName = "game.exe" } });
+        e.SetImageVisible(e.Runners[0], true);
+        e.WaitAllIdle(2000);
+        Assert.Equal(0, o.Presses);
+    }
+
+    [Fact]
+    public void Settings_KeepTheApp()
+    {
+        var s = new AppSettings();
+        s.Macros.Add(new Macro { Name = "m", AppName = "Game.exe", TriggerKey = Trigger, OutputKey = Out });
+        Assert.Equal("Game.exe", AppSettings.Parse(s.Serialize()).Macros[0].AppName);
+        Assert.Equal("", AppSettings.Parse("[macro]\nname=a\n").Macros[0].AppName);
     }
 }

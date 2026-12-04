@@ -28,10 +28,16 @@ namespace AutoClicker
         private int _pendingRuns;
         private bool _triggerDown;
 
-        public MacroRunner(Macro macro, IKeyOutput output)
+        private readonly Func<bool> _inTargetApp;
+
+        /// <param name="inTargetApp">
+        /// Asked before every press. False skips the press, so a macro limited to one app never types into another.
+        /// </param>
+        public MacroRunner(Macro macro, IKeyOutput output, Func<bool> inTargetApp = null)
         {
             _m = macro;
             _out = output;
+            _inTargetApp = inTargetApp ?? (() => true);
         }
 
         public Macro Macro => _m;
@@ -167,7 +173,9 @@ namespace AutoClicker
                 long now = sw.ElapsedMilliseconds;
                 if (now - slot * delay > delay) slot = now / delay; // fell far behind (PC slept): resync, don't burst
 
-                Press(hold);
+                // Switched to another app mid-playback: skip this press but keep the rhythm, so it carries on
+                // when you switch back (and a "play N times" run never finishes inside the wrong window).
+                if (_inTargetApp()) Press(hold);
                 slot++;
                 done++;
             }
@@ -209,9 +217,20 @@ namespace AutoClicker
         // Keys whose key-down we blocked, so we block the matching key-up too. Hook thread only.
         private readonly HashSet<int> _blockedDown = new HashSet<int>();
 
-        public MacroEngine(IKeyOutput output)
+        private readonly Func<string> _foregroundApp;
+
+        /// <param name="foregroundApp">Returns the file name (like "game.exe") of the app in front, or null if unknown.</param>
+        public MacroEngine(IKeyOutput output, Func<string> foregroundApp = null)
         {
             _out = output;
+            _foregroundApp = foregroundApp ?? (() => null);
+        }
+
+        /// <summary>True when the macro isn't limited to an app, or its app is the one in front right now.</summary>
+        public bool InTargetApp(Macro m)
+        {
+            if (!m.HasApp) return true;
+            return Macro.SameApp(_foregroundApp(), m.AppName);
         }
 
         public event Action PlayingChanged;
@@ -235,7 +254,7 @@ namespace AutoClicker
             {
                 var copy = m.Clone();
                 copy.Normalize();
-                list.Add(new MacroRunner(copy, _out));
+                list.Add(new MacroRunner(copy, _out, () => InTargetApp(copy)));
             }
             _runners = list.ToArray();
         }
@@ -251,7 +270,7 @@ namespace AutoClicker
         {
             if (visible)
             {
-                if (!_on || !r.Macro.Enabled || !r.Macro.IsComplete) return;
+                if (!_on || !r.Macro.Enabled || !r.Macro.IsComplete || !InTargetApp(r.Macro)) return;
                 r.TriggerDown();
             }
             else r.TriggerUp();
@@ -303,6 +322,9 @@ namespace AutoClicker
             {
                 var m = r.Macro;
                 if (m.Source != TriggerSource.Key || !m.Enabled || !m.IsComplete || m.TriggerKey != vk) continue;
+                // Limited to an app that isn't in front: the key does its normal job and nothing plays.
+                // Key-ups always go through, so "while held" still stops if you switched apps while holding.
+                if (down && !InTargetApp(m)) continue;
                 any = true;
                 if (down) r.TriggerDown(); else r.TriggerUp();
                 if (m.BlockTrigger) block = true;

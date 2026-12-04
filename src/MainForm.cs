@@ -34,6 +34,12 @@ namespace AutoClicker
         private CheckBox _block;
         private Label _triggerLabel, _outputLabel;
 
+        // App filter
+        private DarkCombo _app;
+        private FlatButton _pickAppButton;
+        private readonly Timer _pickAppTimer = new Timer { Interval = 150 };
+        private DateTime _pickAppUntil;
+
         // Image trigger
         private DarkCombo _source;
         private PictureBox _preview;
@@ -71,7 +77,7 @@ namespace AutoClicker
         {
             _settings = settings;
             _settingsPath = settingsPath;
-            _engine = new MacroEngine(new InputSender());
+            _engine = new MacroEngine(new InputSender(), ForegroundApp.Current);
             _engine.On = settings.MacrosOn;
             _engine.SetMacros(settings.Macros);
             _watcher = new ScreenWatcher(_engine);
@@ -237,6 +243,8 @@ namespace AutoClicker
             _enabled.CheckedChanged += (s, e) => Changed();
             AddRow(grid, "", _enabled);
 
+            BuildAppRow(grid);
+
             _source = new DarkCombo { Width = S(300) };
             _source.Items.AddRange(new object[] { "A key or mouse button is pressed", "An image appears on screen" });
             _source.SelectedIndexChanged += (s, e) => Changed();
@@ -291,6 +299,104 @@ namespace AutoClicker
             Controls.Add(left);
             Controls.Add(footer);
             Controls.Add(header);
+        }
+
+        /// <summary>An app in the "Only in app" list. Empty name = any app.</summary>
+        private sealed class AppItem
+        {
+            public string Name, Title;
+            public override string ToString() =>
+                string.IsNullOrEmpty(Name) ? "Any app (whole PC)" : (string.IsNullOrEmpty(Title) ? Name : Name + "  (" + Title + ")");
+        }
+
+        private void BuildAppRow(TableLayoutPanel grid)
+        {
+            _app = new DarkCombo { Width = S(300), DropDownWidth = S(460), MaxDropDownItems = 16 };
+            _app.DropDown += (s, e) => FillAppList(true);
+            _app.SelectedIndexChanged += (s, e) => Changed();
+            _pickAppButton = Theme.MakeButton("Pick by clicking its window");
+            _pickAppButton.Width = S(300);
+            _pickAppButton.Click += (s, e) => BeginPickApp();
+            _pickAppTimer.Tick += (s, e) => PickAppTick();
+            var box = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty, BackColor = Theme.Panel };
+            box.Controls.Add(_app);
+            box.Controls.Add(_pickAppButton);
+            AddRow(grid, "Only in app", box);
+        }
+
+        /// <summary>Fills the app list with running windowed apps, keeping the macro's app even if it isn't running.</summary>
+        private void FillAppList(bool listRunning)
+        {
+            var m = Selected;
+            string current = m?.AppName ?? "";
+            var items = new List<AppItem> { new AppItem { Name = "" } };
+            if (listRunning)
+            {
+                try
+                {
+                    foreach (var kv in ForegroundApp.WindowedApps())
+                        if (!Macro.SameApp(kv.Key, Application.ExecutablePath))
+                            items.Add(new AppItem { Name = kv.Key, Title = Shorten(kv.Value, 50) });
+                }
+                catch { }
+            }
+            int select = 0;
+            if (current.Length > 0)
+            {
+                select = items.FindIndex(i => Macro.SameApp(i.Name, current));
+                if (select < 0)
+                {
+                    items.Insert(1, new AppItem { Name = current, Title = listRunning ? "not running" : null });
+                    select = 1;
+                }
+            }
+            bool wasLoading = _loading;
+            _loading = true;
+            try
+            {
+                _app.BeginUpdate();
+                _app.Items.Clear();
+                _app.Items.AddRange(items.ToArray());
+                _app.SelectedIndex = select;
+                _app.EndUpdate();
+            }
+            finally { _loading = wasLoading; }
+        }
+
+        private static string Shorten(string s, int max) => s == null || s.Length <= max ? s : s.Substring(0, max - 1) + "…";
+
+        private void BeginPickApp()
+        {
+            if (Selected == null) return;
+            if (_pickAppTimer.Enabled) { EndPickApp(null); return; }
+            _pickAppUntil = DateTime.UtcNow.AddSeconds(15);
+            _pickAppButton.Primary = true;
+            _pickAppButton.Text = "Now click the app's window...";
+            _pickAppButton.Invalidate();
+            _pickAppTimer.Start();
+        }
+
+        private void PickAppTick()
+        {
+            if (DateTime.UtcNow > _pickAppUntil) { EndPickApp(null); return; }
+            string name = ForegroundApp.Current();
+            // Wait until some other app comes to the front.
+            if (string.IsNullOrEmpty(name) || Macro.SameApp(name, Application.ExecutablePath)) return;
+            EndPickApp(name);
+            Activate(); // come back so they can see what was picked
+        }
+
+        private void EndPickApp(string name)
+        {
+            _pickAppTimer.Stop();
+            _pickAppButton.Primary = false;
+            _pickAppButton.Text = "Pick by clicking its window";
+            _pickAppButton.Invalidate();
+            var m = Selected;
+            if (m == null || name == null) return;
+            m.AppName = Macro.CleanApp(name);
+            FillAppList(false);
+            AfterImageEdit();
         }
 
         private void BuildImageRows(TableLayoutPanel grid)
@@ -412,6 +518,7 @@ namespace AutoClicker
                 sub = m.IsComplete
                     ? KeyNames.Name(m.TriggerKey) + "  >  " + KeyNames.Name(m.OutputKey) + "  every " + m.DelayMs + " ms"
                     : "Keys not set yet";
+            if (m.HasApp) sub += "  ·  " + m.AppName;
             if (!m.Enabled) sub = "Off  ·  " + sub;
             TextRenderer.DrawText(e.Graphics, sub, Theme.Small, subRect, Theme.Dim, TextFormatFlags.EndEllipsis | TextFormatFlags.Left);
         }
@@ -473,6 +580,8 @@ namespace AutoClicker
                 _scan.Value = m.ScanMs;
             }
             finally { _loading = false; }
+            if (_pickAppTimer.Enabled) EndPickApp(null);
+            FillAppList(false);
             LoadPreview(m.ImagePath);
             RefreshEditorText();
         }
@@ -497,6 +606,8 @@ namespace AutoClicker
                     try { _mode.SelectedIndex = (int)m.Mode; } finally { _loading = false; }
                 }
             }
+            var app = _app.SelectedItem as AppItem;
+            if (app != null) m.AppName = app.Name ?? "";
             m.MatchPercent = (int)_match.Value;
             m.ScanMs = (int)_scan.Value;
             m.RepeatCount = (int)_repeat.Value;
@@ -551,6 +662,10 @@ namespace AutoClicker
                     _modeHelp.Text = "Each press of " + trig + " adds " + m.RepeatCount + " presses of " + outKey + " to a queue. Queued presses play in order, " + m.DelayMs + " ms apart."; break;
             }
 
+            if (m.HasApp)
+                _modeHelp.Text += "\n\nOnly works while " + m.AppName + " is the active window. " + (image
+                    ? "The screen isn't checked while another app is in front, and anything playing pauses."
+                    : "In other apps the trigger key does its normal job, and anything playing pauses.");
             var warnings = new List<string>();
             if (image && !string.IsNullOrEmpty(m.ImagePath) && !File.Exists(m.ImagePath)) warnings.Add("The image file is missing. Capture or load it again.");
             if (m.HoldMs >= m.DelayMs) warnings.Add("Hold time is as long as the delay, so each press is shortened to " + m.EffectiveHoldMs + " ms.");
@@ -847,6 +962,7 @@ namespace AutoClicker
         {
             _saveTimer.Stop();
             _statusTimer.Stop();
+            _pickAppTimer.Stop();
             _hook.Dispose();
             _watcher.Dispose();
             _engine.StopAll();
