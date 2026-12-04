@@ -36,7 +36,11 @@ namespace AutoClicker
         private FlatButton _newProfileButton, _deleteProfileButton;
         private TableLayoutPanel _profileGrid, _macroGrid;
         private TextBox _profileName;
-        private CheckBox _profileOn, _beep;
+        private CheckBox _profileOn, _beep, _showBar, _barLocked;
+        private Label _barLabel;
+        private FlowLayoutPanel _barRow;
+        private readonly Dictionary<string, StatusBar> _bars = new Dictionary<string, StatusBar>();
+        private int _barTicks;
         private FlatButton _toggleButton, _toggleClearButton;
         private Label _profileHelp, _profileWarning;
         private DarkCombo _moveProfile;
@@ -115,6 +119,7 @@ namespace AutoClicker
                 // The live match readout is only worked out while it is on screen.
                 _watcher.WantStatus = Visible && WindowState != FormWindowState.Minimized && Selected?.Source == TriggerSource.Image;
                 UpdateStatus(); UpdateImageStatus(); _watcher.CheckHealth(); CheckHook();
+                RefreshBars();
             };
             // Typed numbers count straight away, not only when the box loses focus.
             foreach (var n in new[] { _repeat, _delay, _hold, _match, _scan, _repress }) n.KeyUp += (s, e) => Changed();
@@ -400,6 +405,14 @@ namespace AutoClicker
             _beep = Theme.MakeCheck("Beep when the master key switches it on or off");
             _beep.CheckedChanged += (s, e) => ProfileChanged();
             AddRow(grid, "", _beep);
+
+            _showBar = Theme.MakeCheck("Show an ON/OFF bar on screen (drag it to move it)");
+            _barLocked = Theme.MakeCheck("Lock the bar in place so clicks go through to the game");
+            _showBar.CheckedChanged += (s, e) => ProfileChanged();
+            _barLocked.CheckedChanged += (s, e) => ProfileChanged();
+            _barRow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty, BackColor = Theme.Panel };
+            _barRow.Controls.AddRange(new Control[] { _showBar, _barLocked });
+            _barLabel = AddRow(grid, "Status bar", _barRow);
 
             _profileHelp = new Label { AutoSize = true, MaximumSize = new Size(S(480), 0), Font = Theme.Body, ForeColor = Theme.Dim, Margin = new Padding(0, S(10), 0, S(2)) };
             grid.Controls.Add(_profileHelp, 0, grid.RowCount);
@@ -1019,6 +1032,7 @@ namespace AutoClicker
                 CurrentProfile.ToggleKey = vk;
                 CurrentProfile.Sync(); // it's the trigger of every key macro in the profile
                 FillProfileCombo();
+                RefreshBars();
                 ScheduleSave();
             }
             else if (m != null && vk != 0)
@@ -1106,6 +1120,8 @@ namespace AutoClicker
                 _profileName.Text = p.Name;
                 _profileOn.Checked = _engine.ProfileOn(p.Id);
                 _beep.Checked = p.Beep;
+                _showBar.Checked = p.ShowBar;
+                _barLocked.Checked = p.BarLocked;
             }
             finally { _loading = false; }
             FillAppList(false);
@@ -1120,6 +1136,8 @@ namespace AutoClicker
             if (p == null) return;
             p.Name = _profileName.Text;
             p.Beep = _beep.Checked;
+            p.ShowBar = _showBar.Checked;
+            p.BarLocked = _barLocked.Checked;
             var app = _app.SelectedItem as AppItem;
             if (app != null) p.AppName = app.Name ?? "";
             if (_profileOn.Checked != _engine.ProfileOn(p.Id)) _engine.SetProfileOn(p.Id, _profileOn.Checked);
@@ -1136,6 +1154,7 @@ namespace AutoClicker
             RefreshProfileText();
             RefreshEditorText();
             _list.Invalidate();
+            RefreshBars();
             ScheduleSave();
         }
 
@@ -1147,6 +1166,8 @@ namespace AutoClicker
                 _toggleButton.Text = p.ToggleKey == 0 ? "Click, then press a key or mouse button" : KeyNames.Name(p.ToggleKey);
             _toggleClearButton.Enabled = p.ToggleKey != 0;
             _beep.Visible = p.ToggleKey != 0;
+            SetRowVisible(_barLabel, _barRow, p.ToggleKey != 0);
+            _barLocked.Enabled = p.ShowBar;
 
             int keyMacros = p.Macros.Count(m => m.Source == TriggerSource.Key);
             int imageMacros = p.Macros.Count(m => m.Source == TriggerSource.Image);
@@ -1194,6 +1215,7 @@ namespace AutoClicker
                 try { _profileOn.Checked = on; } finally { _loading = false; }
             }
             FillProfileCombo();
+            RefreshBars();
             ScheduleSave();
             UpdateStatus();
         }
@@ -1282,6 +1304,62 @@ namespace AutoClicker
             _trayToggle.Checked = on;
             _tray.Text = on ? AppInfo.Name + " (on)" : AppInfo.Name + " (off)";
             UpdateStatus();
+            RefreshBars();
+        }
+
+        // ───────────────────────────── On-screen ON/OFF bars ─────────────────────────────
+
+        /// <summary>
+        /// One bar per profile that has a master key and "Show an ON/OFF bar" ticked. Green while the profile is on
+        /// (and macros are on), red while off. Shown while the profile's app is in front, or while Curad's window is
+        /// open so the bar can be placed. Cheap to call often: bars only repaint when their state changes.
+        /// </summary>
+        private void RefreshBars()
+        {
+            if (_bars == null || _engine == null) return;
+            bool editorOpen = Visible && WindowState != FormWindowState.Minimized;
+            string front = null;
+            bool frontRead = false;
+            var keep = new HashSet<string>();
+            for (int i = 0; i < _settings.Profiles.Count; i++)
+            {
+                var p = _settings.Profiles[i];
+                if (!p.ShowBar || p.ToggleKey == 0) continue;
+                keep.Add(p.Id);
+                StatusBar bar;
+                if (!_bars.TryGetValue(p.Id, out bar))
+                {
+                    bar = new StatusBar();
+                    string id = p.Id;
+                    bar.Moved += pt => BarMoved(id, pt);
+                    _bars[p.Id] = bar;
+                    bar.SetState(ProfileLabel(p), false, p.BarLocked);
+                    bar.Location = StatusBar.PlaceOnScreen(p.BarX, p.BarY, i, bar.Size);
+                }
+                bar.SetState(ProfileLabel(p), _engine.On && _engine.ProfileOn(p.Id), p.BarLocked);
+                bool show = editorOpen || !p.HasApp;
+                if (!show)
+                {
+                    if (!frontRead) { front = ForegroundApp.Current(); frontRead = true; }
+                    show = Macro.SameApp(front, p.AppName);
+                }
+                if (show && !bar.Visible) bar.Show();
+                else if (!show && bar.Visible) bar.Hide();
+            }
+            foreach (var id in new List<string>(_bars.Keys))
+                if (!keep.Contains(id)) { _bars[id].Close(); _bars[id].Dispose(); _bars.Remove(id); }
+            // Some games put themselves above other topmost windows: put the bars back on top every second or so.
+            if (++_barTicks % 4 == 0)
+                foreach (var b in _bars.Values) b.KeepOnTop();
+        }
+
+        private void BarMoved(string id, Point pt)
+        {
+            var p = _settings.Profiles.Find(x => x.Id == id);
+            if (p == null) return;
+            p.BarX = pt.X;
+            p.BarY = pt.Y;
+            ScheduleSave();
         }
 
         /// <summary>
@@ -1370,6 +1448,8 @@ namespace AutoClicker
             _saveTimer.Stop();
             _statusTimer.Stop();
             _pickAppTimer.Stop();
+            foreach (var b in _bars.Values) { b.Close(); b.Dispose(); }
+            _bars.Clear();
             _hook.Dispose();
             _watcher.Dispose();
             _engine.StopAll();
