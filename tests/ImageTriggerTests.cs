@@ -148,6 +148,77 @@ public class ImageTriggerTests
     }
 
     [Fact]
+    public void ReusedBuffers_GiveTheSameAnswer_AcrossScreenSizes()
+    {
+        // Buffers are reused between checks; switching between areas of different sizes must not leave stale data.
+        var icon = LoadIcon();
+        var t = new MatchTemplate(icon);
+        var big = Scene(1920, 1080, 21); Paste(big, icon, 900, 400);
+        var small = Scene(500, 300, 22); Paste(small, icon, 37, 101);
+        var empty = Scene(1200, 700, 23);
+        for (int round = 0; round < 3; round++)
+        {
+            var a = ImageMatcher.Find(big, t, 0.9);
+            Assert.True(a.Found); Assert.Equal(900, a.X); Assert.Equal(400, a.Y);
+            var b = ImageMatcher.Find(small, t, 0.9);
+            Assert.True(b.Found); Assert.Equal(37, b.X); Assert.Equal(101, b.Y);
+            Assert.False(ImageMatcher.Find(empty, t, 0.9).Found);
+        }
+    }
+
+    [Fact]
+    public void LongRun_ManyAppearances_EachPressedOnce()
+    {
+        // Simulates a long session: the icon comes and goes 200 times, sometimes flickering.
+        var o = new FakeOutput();
+        var e = new MacroEngine(o);
+        e.SetMacros(new[] { new Macro { Name = "icon", Source = TriggerSource.Image, ImagePath = "x.png", OutputKey = 0x45, Mode = PlaybackMode.PlayOnce, DelayMs = 1, HoldMs = 0 } });
+        var r = e.Runners[0];
+        var p = new ImagePresence();
+        int fired = 0;
+        for (int i = 0; i < 200; i++)
+        {
+            foreach (bool seen in new[] { true, true, false, true, true, false, false, false })
+            {
+                int change = p.Update(seen);
+                if (change > 0) { while (!e.FireImage(r)) Thread.Sleep(1); fired++; }
+                else if (change < 0) e.SetImageVisible(r, false);
+            }
+        }
+        e.WaitAllIdle(2000);
+        Assert.Equal(200, fired);
+        Assert.Equal(200, o.Presses);
+        Assert.True(o.AllReleased);
+    }
+
+    [Fact]
+    public void FireImage_SaysWhenItCouldNotStart()
+    {
+        var o = new FakeOutput();
+        var e = new MacroEngine(o);
+        e.SetMacros(new[] { new Macro { Name = "icon", Source = TriggerSource.Image, ImagePath = "x.png", OutputKey = 0x45, Mode = PlaybackMode.PlayOnce, DelayMs = 300, HoldMs = 5 } });
+        var r = e.Runners[0];
+        Assert.True(e.FireImage(r));
+        Assert.False(e.FireImage(r)); // still waiting out the 300 ms gap: caller retries instead of losing it
+        e.WaitAllIdle(2000);
+        Assert.True(e.FireImage(r));
+        e.WaitAllIdle(2000);
+        Assert.Equal(2, o.Presses);
+        e.On = false;
+        Assert.False(e.FireImage(r));
+    }
+
+    [Fact]
+    public void Settings_KeepRepressTime()
+    {
+        var s = new AppSettings();
+        s.Macros.Add(new Macro { Name = "m", Source = TriggerSource.Image, ImagePath = "a.png", OutputKey = 0x45, RepressMs = 1500 });
+        Assert.Equal(1500, AppSettings.Parse(s.Serialize()).Macros[0].RepressMs);
+        Assert.Equal(0, AppSettings.Parse("[macro]\nname=a\n").Macros[0].RepressMs);
+        Assert.Equal(100, AppSettings.Parse("[macro]\nrepress_ms=5\n").Macros[0].RepressMs);
+    }
+
+    [Fact]
     public void Presence_FiresOncePerAppearance()
     {
         var p = new ImagePresence();

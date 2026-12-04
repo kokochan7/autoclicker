@@ -92,6 +92,7 @@ namespace AutoClicker
                 sb.AppendLine("image=" + Escape(m.ImagePath));
                 sb.AppendLine("match_percent=" + m.MatchPercent.ToString(CultureInfo.InvariantCulture));
                 sb.AppendLine("scan_ms=" + m.ScanMs.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("repress_ms=" + m.RepressMs.ToString(CultureInfo.InvariantCulture));
                 sb.AppendLine("area=" + string.Join(",", new[] { m.AreaX, m.AreaY, m.AreaWidth, m.AreaHeight }.Select(v => v.ToString(CultureInfo.InvariantCulture))));
             }
             return sb.ToString();
@@ -145,6 +146,7 @@ namespace AutoClicker
                         case "app": cur.AppName = Unescape(val); break;
                         case "match_percent": cur.MatchPercent = ParseInt(val, 90); break;
                         case "scan_ms": cur.ScanMs = ParseInt(val, 200); break;
+                        case "repress_ms": cur.RepressMs = ParseInt(val, 0); break;
                         case "area":
                             var parts = val.Split(',');
                             if (parts.Length == 4)

@@ -38,6 +38,7 @@ namespace AutoClicker
         public const int MaxMatchPercent = 100;
         public const int MinScanMs = 30;
         public const int MaxScanMs = 10000;
+        public const int MaxRepressMs = 600000;
 
         public string Name = "New macro";
         public bool Enabled = true;
@@ -77,6 +78,12 @@ namespace AutoClicker
         public int AreaX, AreaY, AreaWidth, AreaHeight;
 
         public bool HasArea => AreaWidth > 0 && AreaHeight > 0;
+
+        /// <summary>
+        /// Image trigger: if the icon is still showing this long after a press, press again (0 = never).
+        /// Covers presses the game missed, which would otherwise leave it waiting for the icon to go away.
+        /// </summary>
+        public int RepressMs;
 
         /// <summary>Only work while this app is the active window, by file name like "game.exe". Empty = any app.</summary>
         public string AppName = "";
@@ -118,6 +125,7 @@ namespace AutoClicker
             AppName = CleanApp(AppName);
             MatchPercent = Clamp(MatchPercent, MinMatchPercent, MaxMatchPercent);
             ScanMs = Clamp(ScanMs, MinScanMs, MaxScanMs);
+            RepressMs = RepressMs <= 0 ? 0 : Clamp(RepressMs, 100, MaxRepressMs);
             if (AreaWidth <= 0 || AreaHeight <= 0) AreaX = AreaY = AreaWidth = AreaHeight = 0;
             // Left mouse is never a trigger: it would make the app's own window unclickable.
             if (TriggerKey == KeyNames.VK_LBUTTON) TriggerKey = 0;
