@@ -30,12 +30,14 @@ namespace AutoClicker
         private readonly Dictionary<string, CachedTemplate> _templates = new Dictionary<string, CachedTemplate>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<Rectangle, CaptureBuffer> _buffers = new Dictionary<Rectangle, CaptureBuffer>();
         private readonly Stopwatch _clock = Stopwatch.StartNew();
-        private bool _captureFailing;
 
         // Live readout for the editor, by macro id. Replaced whole each round; read on the UI thread.
-        private volatile Dictionary<string, string> _status = new Dictionary<string, string>();
+        private volatile Dictionary<string, string> _status = Empty;
+        private static readonly Dictionary<string, string> Empty = new Dictionary<string, string>();
         private readonly DxgiCapture _dxgi = new DxgiCapture();
-        private string _dxgiProblem;
+
+        /// <summary>Set while the editor shows an image macro. When false, no live readout text is built at all.</summary>
+        public volatile bool WantStatus;
 
         /// <summary>The app's own window, blanked out of every capture so its preview never counts as a match.</summary>
         public Rectangle OwnWindow { get { lock (_windowGate) return _ownWindow; } set { lock (_windowGate) _ownWindow = value; } }
@@ -45,9 +47,6 @@ namespace AutoClicker
         /// <summary>Set while the user is picking an area or capturing an image.</summary>
         public volatile bool Paused;
 
-        /// <summary>How many times the watchdog had to restart the loop (shown in the log).</summary>
-        public int Restarts { get; private set; }
-
         private sealed class Entry
         {
             public readonly ImagePresence Presence = new ImagePresence();
@@ -55,11 +54,6 @@ namespace AutoClicker
             public bool NeedFire;      // appeared (or still there for the re-press time) and not pressed yet
             public long LastFireMs = -1;
             public long SeenSinceMs;
-            public int Presses;
-            // Match statistics for the log, reset every minute.
-            public double MinScore = 2, MaxScore = -2, SumScore;
-            public int Checks, Found;
-            public long StatsSinceMs;
             // Where the icon was last found (screen pixels), so the next check can look there first.
             public Rectangle LastHit;
             public long LastFullMs = -100000;
@@ -88,11 +82,7 @@ namespace AutoClicker
             _engine = engine;
         }
 
-        public void Start()
-        {
-            ImageLog.Write("Screen watcher started.");
-            StartThread();
-        }
+        public void Start() => StartThread();
 
         private void StartThread()
         {
@@ -107,28 +97,17 @@ namespace AutoClicker
         }
 
         /// <summary>
-        /// Called from the UI every quarter second. Restarts the loop if its thread died, and logs if it has
-        /// gone quiet (a stuck thread isn't replaced, so two loops never touch the same state).
+        /// Called from the UI every quarter second. Restarts the loop if its thread died (a stuck thread isn't
+        /// replaced, so two loops never touch the same state).
         /// </summary>
         public void CheckHealth()
         {
             lock (_threadGate)
             {
-                if (_disposed || _thread == null) return;
-                long quiet = _clock.ElapsedMilliseconds - Interlocked.Read(ref _lastBeatMs);
-                if (_thread.IsAlive)
-                {
-                    if (quiet > 10000 && !_quietLogged) { _quietLogged = true; ImageLog.Write("Watcher hasn't gone round for " + quiet / 1000 + " s."); }
-                    else if (quiet < 10000) _quietLogged = false;
-                    return;
-                }
-                Restarts++;
-                ImageLog.Write("Watcher stopped unexpectedly. Restarting it (restart #" + Restarts + ").");
+                if (_disposed || _thread == null || _thread.IsAlive) return;
             }
             StartThread();
         }
-
-        private bool _quietLogged;
 
         /// <summary>A short line for the editor about the macro with this id, or null.</summary>
         public string StatusFor(string macroId)
@@ -149,12 +128,10 @@ namespace AutoClicker
                     sleep = Tick();
                     errorsInARow = 0;
                 }
-                catch (Exception ex)
+                catch (Exception)
                 {
-                    // One bad frame must never stop the watcher. Log it, and back off a little if it keeps happening.
+                    // One bad frame must never stop the watcher. Back off a little if it keeps happening.
                     errorsInARow++;
-                    if (errorsInARow <= 3 || errorsInARow % 100 == 0)
-                        ImageLog.Write("Error while checking the screen (" + errorsInARow + " in a row): " + ex.GetType().Name + ": " + ex.Message);
                     sleep = Math.Min(2000, 100 * errorsInARow);
                 }
                 _stop.WaitOne(Math.Max(5, sleep));
@@ -189,14 +166,16 @@ namespace AutoClicker
                 foreach (var kv in carried) { kv.Value.DueMs = 0; _entries[kv.Key] = kv.Value; }
             }
 
-            var status = new Dictionary<string, string>();
+            // The live readout is only built while someone is looking at it.
+            var status = WantStatus ? new Dictionary<string, string>() : null;
             if (!_engine.On || Paused)
             {
                 ReleaseAll();
-                foreach (var r0 in runners)
-                    if (r0.Macro.Source == TriggerSource.Image)
-                        status[r0.Macro.Id] = Paused ? "Paused while you pick." : "Not watching: macros are off.";
-                _status = status;
+                if (status != null)
+                    foreach (var r0 in runners)
+                        if (r0.Macro.Source == TriggerSource.Image)
+                            status[r0.Macro.Id] = Paused ? "Paused while you pick." : "Not watching: macros are off.";
+                _status = status ?? Empty;
                 return 150;
             }
 
@@ -211,7 +190,7 @@ namespace AutoClicker
             {
                 foreach (var f in frames.Values) f?.Dispose();
             }
-            _status = status;
+            _status = status ?? Empty;
             return (int)Math.Max(5, nextDue - _clock.ElapsedMilliseconds);
         }
 
@@ -224,16 +203,26 @@ namespace AutoClicker
                 var r = runners[i];
                 var m = r.Macro;
                 if (m.Source != TriggerSource.Image) continue;
-                if (!m.Enabled) { status[m.Id] = "Not watching: this macro is off."; continue; }
-                if (!m.IsComplete) { status[m.Id] = "Not watching: pick an image and a key to press."; continue; }
+                if (!m.Enabled) { if (status != null) status[m.Id] = "Not watching: this macro is off."; continue; }
+                if (!m.IsComplete) { if (status != null) status[m.Id] = "Not watching: pick an image and a key to press."; continue; }
 
                 Entry e;
-                if (!_entries.TryGetValue(r, out e)) { e = new Entry { StatsSinceMs = now }; _entries[r] = e; }
+                if (!_entries.TryGetValue(r, out e)) { e = new Entry(); _entries[r] = e; }
+
+                // Profile switched off with its on/off key: no checks at all. Forget what was seen, so switching
+                // it back on presses for an icon that is already showing.
+                if (!_engine.ProfileOn(m.ProfileId))
+                {
+                    Forget(r, e);
+                    if (status != null) status[m.Id] = "Not watching: this macro's profile is off.";
+                    nextDue = Math.Min(nextDue, now + 250);
+                    continue;
+                }
 
                 // Limited to one app: don't spend time looking while another app is in front.
                 if (!_engine.InTargetApp(m))
                 {
-                    status[m.Id] = "Waiting for " + m.AppName + " to be the active window.";
+                    if (status != null) status[m.Id] = "Waiting for " + m.AppName + " to be the active window.";
                     nextDue = Math.Min(nextDue, now + 250);
                     continue;
                 }
@@ -242,10 +231,9 @@ namespace AutoClicker
                 // not dropped.
                 if (e.NeedFire) TryFire(r, e, now);
 
-                string previous = StatusFor(m.Id);
                 if (now < e.DueMs)
                 {
-                    status[m.Id] = previous;
+                    if (status != null) status[m.Id] = StatusFor(m.Id);
                     nextDue = Math.Min(nextDue, e.NeedFire ? now + 20 : e.DueMs);
                     continue;
                 }
@@ -253,12 +241,12 @@ namespace AutoClicker
                 nextDue = Math.Min(nextDue, e.DueMs);
 
                 var t = GetTemplates(m.ImagePath, m.AnySize, now);
-                if (t.Templates == null) { status[m.Id] = t.Error; continue; }
+                if (t.Templates == null) { if (status != null) status[m.Id] = t.Error; continue; }
 
                 Rectangle area = SearchArea(m);
                 if (area.Width < t.MinWidth || area.Height < t.MinHeight)
                 {
-                    status[m.Id] = "The search area is smaller than the image.";
+                    if (status != null) status[m.Id] = "The search area is smaller than the image.";
                     continue;
                 }
 
@@ -294,35 +282,32 @@ namespace AutoClicker
                         if (full.Found || full.Score > result.Score) result = full;
                     }
                 }
-                if (!read) { status[m.Id] = "Can't read the screen right now (locked screen or a Windows prompt?)."; continue; }
+                if (!read) { if (status != null) status[m.Id] = "Can't read the screen right now (locked screen or a Windows prompt?)."; continue; }
                 if (result.Found) e.LastHit = new Rectangle(result.X, result.Y, result.Width, result.Height);
                 int change = e.Presence.Update(result.Found);
-                Track(m, e, result, now);
 
                 bool once = m.Mode == PlaybackMode.PlayOnce || m.Mode == PlaybackMode.PlayMultipleTimes;
                 if (change > 0)
                 {
                     e.SeenSinceMs = now;
-                    ImageLog.Write(m.Name + ": icon appeared (match " + Pct(result.Score) + ").");
                     if (once) { e.NeedFire = true; TryFire(r, e, now); }
                     else _engine.SetImageVisible(r, true);
                 }
                 else if (change < 0)
                 {
-                    ImageLog.Write(m.Name + ": icon went away after " + Secs(now - e.SeenSinceMs) + ".");
                     e.NeedFire = false;
                     _engine.SetImageVisible(r, false);
                 }
                 else if (once && e.Presence.Visible && !e.NeedFire && m.RepressMs > 0 && e.LastFireMs >= 0 && now - e.LastFireMs >= m.RepressMs)
                 {
                     // Still showing well after the press: the game probably missed it. Press again.
-                    ImageLog.Write(m.Name + ": icon still showing " + Secs(now - e.LastFireMs) + " after the press. Pressing again.");
                     e.NeedFire = true;
                     TryFire(r, e, now);
                 }
 
                 if (e.NeedFire) nextDue = Math.Min(nextDue, now + 20);
 
+                if (status == null) continue;
                 string best = result.Score < 0 ? "under " + Math.Max(50, m.MatchPercent - 12) + "%" : Pct(result.Score);
                 string pressed = e.LastFireMs >= 0 ? " Last press " + Secs(now - e.LastFireMs) + " ago." : "";
                 if (e.Presence.Visible)
@@ -360,29 +345,15 @@ namespace AutoClicker
             if (!_engine.FireImage(r)) return; // still finishing the last press, or macros just went off: retry next round
             e.NeedFire = false;
             e.LastFireMs = now;
-            e.Presses++;
-            ImageLog.Write(r.Macro.Name + ": pressed " + KeyNames.Name(r.Macro.OutputKey) + " (press #" + e.Presses + ")." +
-                (ForegroundApp.ForegroundBlocksInput() ? " Warning: the active app runs as administrator, so Windows blocks this press. Run Curad as administrator." : ""));
         }
 
-        /// <summary>Collects match scores and writes a one-line summary to the log every minute.</summary>
-        private static void Track(Macro m, Entry e, MatchResult result, long now)
+        private void Forget(MacroRunner r, Entry e)
         {
-            double s = Math.Max(0, result.Score);
-            e.Checks++;
-            if (result.Found) e.Found++;
-            e.SumScore += s;
-            e.MinScore = Math.Min(e.MinScore, s);
-            e.MaxScore = Math.Max(e.MaxScore, s);
-            if (now - e.StatsSinceMs < 60000) return;
-            ImageLog.Write(m.Name + ": last minute " + e.Checks + " checks, matched " + e.Found + ", best match low " +
-                Pct(e.MinScore) + " / avg " + Pct(e.SumScore / e.Checks) + " / high " + Pct(e.MaxScore) +
-                ", needs " + m.MatchPercent + "%. " + (e.Presence.Visible ? "Currently seen." : "Currently not seen."));
-            e.Checks = e.Found = 0;
-            e.SumScore = 0;
-            e.MinScore = 2;
-            e.MaxScore = -2;
-            e.StatsSinceMs = now;
+            e.NeedFire = false;
+            e.LastFireMs = -1;
+            if (!e.Presence.Visible) return;
+            e.Presence.Reset();
+            _engine.SetImageVisible(r, false);
         }
 
         private static string Pct(double score) => score < 0 ? "none" : Math.Round(score * 100) + "%";
@@ -494,12 +465,6 @@ namespace AutoClicker
             if (fast)
             {
                 done = _dxgi.TryCapture(area, buf.Bitmap);
-                string problem = done ? null : _dxgi.LastError;
-                if (problem != _dxgiProblem)
-                {
-                    ImageLog.Write(problem == null ? "Fast capture working." : "Fast capture unavailable (" + problem + "). Using normal capture.");
-                    _dxgiProblem = problem;
-                }
             }
             if (!done)
             {
@@ -507,12 +472,10 @@ namespace AutoClicker
                 {
                     using (var g = Graphics.FromImage(buf.Bitmap))
                         g.CopyFromScreen(area.Location, Point.Empty, area.Size, CopyPixelOperation.SourceCopy);
-                    if (_captureFailing) { _captureFailing = false; ImageLog.Write("Screen capture works again."); }
                 }
-                catch (Exception ex)
+                catch (Exception)
                 {
                     // e.g. the lock screen or a UAC prompt is up
-                    if (!_captureFailing) { _captureFailing = true; ImageLog.Write("Can't capture the screen: " + ex.Message); }
                     return null;
                 }
             }
@@ -532,7 +495,6 @@ namespace AutoClicker
             lock (_threadGate) { _disposed = true; t = _thread; }
             _stop.Set();
             if (t != null && t.IsAlive) t.Join(2000);
-            ImageLog.Write("Screen watcher stopped.");
         }
     }
 }

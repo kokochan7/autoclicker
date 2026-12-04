@@ -267,9 +267,97 @@ namespace AutoClicker
         }
     }
 
+    /// <summary>The live on/off state of one profile. Flipped by its on/off key on the hook thread.</summary>
+    public sealed class ProfileSwitch
+    {
+        public readonly string Id, AppName;
+        public readonly int ToggleKey;
+        public volatile bool On;
+
+        public ProfileSwitch(string id, string appName, int toggleKey, bool on)
+        {
+            Id = id;
+            AppName = Macro.CleanApp(appName);
+            ToggleKey = toggleKey;
+            On = on;
+        }
+    }
+
     /// <summary>Matches trigger keys to macros and decides whether to block the trigger.</summary>
     public sealed class MacroEngine
     {
+        private volatile Dictionary<string, ProfileSwitch> _profiles = new Dictionary<string, ProfileSwitch>();
+
+        /// <summary>A profile was switched by its on/off key (raised on the hook thread): profile id, now on.</summary>
+        public event Action<string, bool> ProfileToggled;
+
+        /// <summary>
+        /// Sets the profiles and all their macros. A profile that already existed keeps its live on/off state
+        /// (the on/off key may have flipped it since the list was last saved); a new one starts as saved.
+        /// </summary>
+        public void SetProfiles(IEnumerable<Profile> profiles)
+        {
+            var old = _profiles;
+            var map = new Dictionary<string, ProfileSwitch>();
+            var macros = new List<Macro>();
+            foreach (var p in profiles)
+            {
+                p.Sync();
+                ProfileSwitch prev;
+                bool on = old.TryGetValue(p.Id, out prev) ? prev.On : p.Enabled;
+                map[p.Id] = new ProfileSwitch(p.Id, p.AppName, p.ToggleKey, on);
+                macros.AddRange(p.Macros);
+            }
+            _profiles = map;
+            SetMacros(macros);
+            foreach (var r in _runners) if (!ProfileOn(r.Macro.ProfileId)) r.Stop();
+        }
+
+        /// <summary>True when the profile is on. Macros outside any profile are always on.</summary>
+        public bool ProfileOn(string profileId)
+        {
+            if (string.IsNullOrEmpty(profileId)) return true;
+            ProfileSwitch p;
+            return !_profiles.TryGetValue(profileId, out p) || p.On;
+        }
+
+        /// <summary>Switches a profile on or off. Off stops everything it was playing.</summary>
+        public void SetProfileOn(string profileId, bool on)
+        {
+            ProfileSwitch p;
+            if (string.IsNullOrEmpty(profileId) || !_profiles.TryGetValue(profileId, out p)) return;
+            p.On = on;
+            if (!on)
+                foreach (var r in _runners)
+                    if (r.Macro.ProfileId == profileId) r.Stop();
+            PlayingChanged?.Invoke();
+        }
+
+        /// <summary>The on/off keys: flips every profile using this key whose app is in front. True if any flipped.</summary>
+        private bool ToggleProfiles(int vk)
+        {
+            bool any = false;
+            string front = null;
+            bool frontRead = false;
+            foreach (var p in _profiles.Values)
+            {
+                if (p.ToggleKey == 0 || p.ToggleKey != vk) continue;
+                if (p.AppName.Length > 0)
+                {
+                    if (!frontRead) { front = _foregroundApp(); frontRead = true; }
+                    if (!Macro.SameApp(front, p.AppName)) continue;
+                }
+                bool on = !p.On;
+                SetProfileOn(p.Id, on);
+                ProfileToggled?.Invoke(p.Id, on);
+                any = true;
+            }
+            return any;
+        }
+
+        /// <summary>Whether this macro may start right now: macros on, macro and its profile on, its app in front.</summary>
+        public bool CanStart(Macro m) => _on && m.Enabled && m.IsComplete && ProfileOn(m.ProfileId) && InTargetApp(m);
+
         private readonly IKeyOutput _out;
         private volatile MacroRunner[] _runners = new MacroRunner[0];
         private volatile bool _on = true;
@@ -326,7 +414,7 @@ namespace AutoClicker
                     keep.Macro.Name = copy.Name; // the name isn't part of playback
                     list.Add(keep);
                 }
-                else list.Add(new MacroRunner(copy, _out, () => InTargetApp(copy)));
+                else list.Add(new MacroRunner(copy, _out, () => InTargetApp(copy) && ProfileOn(copy.ProfileId)));
             }
             _runners = list.ToArray();
             lock (_retiredGate)
@@ -351,7 +439,7 @@ namespace AutoClicker
         {
             if (visible)
             {
-                if (!_on || !r.Macro.Enabled || !r.Macro.IsComplete || !InTargetApp(r.Macro)) return;
+                if (!CanStart(r.Macro)) return;
                 r.TriggerDown();
             }
             else r.TriggerUp();
@@ -364,7 +452,7 @@ namespace AutoClicker
         /// </summary>
         public bool FireImage(MacroRunner r)
         {
-            if (!_on || !r.Macro.Enabled || !r.Macro.IsComplete || !InTargetApp(r.Macro)) return false;
+            if (!CanStart(r.Macro)) return false;
             bool started = r.TryStartOnce();
             if (started) PlayingChanged?.Invoke();
             return started;
@@ -406,6 +494,13 @@ namespace AutoClicker
             }
             if (!_on) return false;
 
+            // A profile's on/off key does only that: it never also triggers a macro.
+            if (ToggleProfiles(vk))
+            {
+                _blockedDown.Add(vk);
+                return true;
+            }
+
             bool block = Dispatch(vk, true);
             if (block) _blockedDown.Add(vk);
             return block;
@@ -421,7 +516,7 @@ namespace AutoClicker
                 if (m.Source != TriggerSource.Key || !m.Enabled || !m.IsComplete || m.TriggerKey != vk) continue;
                 // Limited to an app that isn't in front: the key does its normal job and nothing plays.
                 // Key-ups always go through, so "while held" still stops if you switched apps while holding.
-                if (down && !InTargetApp(m)) continue;
+                if (down && (!ProfileOn(m.ProfileId) || !InTargetApp(m))) continue;
                 any = true;
                 if (down) r.TriggerDown(); else r.TriggerUp();
                 if (m.BlockTrigger) block = true;

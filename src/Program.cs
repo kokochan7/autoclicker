@@ -59,8 +59,10 @@ namespace AutoClicker
 
                     string path = AppSettings.DefaultPath;
                     var settings = AppSettings.LoadDefault();
-                    if (settings.Macros.Count == 0)
-                        settings.Macros.Add(new Macro { Name = "Auto repeat", Mode = PlaybackMode.Toggle, DelayMs = 200 });
+                    RemoveOldLog(path);
+                    settings.EnsureProfile();
+                    if (settings.AllMacros.Count == 0)
+                        settings.Profiles[0].Macros.Add(new Macro { Name = "Auto repeat", Mode = PlaybackMode.Toggle, DelayMs = 200 });
 
                     bool startHidden = Array.Exists(args, a => string.Equals(a, "--tray", StringComparison.OrdinalIgnoreCase));
                     Application.Run(new MainForm(settings, path, startHidden));
@@ -75,6 +77,18 @@ namespace AutoClicker
                     TimerResolution.ReleaseAll();
                 }
             }
+        }
+
+        /// <summary>Earlier versions kept an image-watcher log next to the settings. It's no longer written, so tidy it away.</summary>
+        private static void RemoveOldLog(string settingsPath)
+        {
+            try
+            {
+                string log = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(settingsPath), "image-log.txt");
+                System.IO.File.Delete(log);
+                System.IO.File.Delete(log + ".old");
+            }
+            catch { }
         }
     }
 }

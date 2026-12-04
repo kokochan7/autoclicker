@@ -212,10 +212,10 @@ public class ImageTriggerTests
     public void Settings_KeepRepressTime()
     {
         var s = new AppSettings();
-        s.Macros.Add(new Macro { Name = "m", Source = TriggerSource.Image, ImagePath = "a.png", OutputKey = 0x45, RepressMs = 1500 });
-        Assert.Equal(1500, AppSettings.Parse(s.Serialize()).Macros[0].RepressMs);
-        Assert.Equal(0, AppSettings.Parse("[macro]\nname=a\n").Macros[0].RepressMs);
-        Assert.Equal(100, AppSettings.Parse("[macro]\nrepress_ms=5\n").Macros[0].RepressMs);
+        s.AddMacro(new Macro { Name = "m", Source = TriggerSource.Image, ImagePath = "a.png", OutputKey = 0x45, RepressMs = 1500 });
+        Assert.Equal(1500, AppSettings.Parse(s.Serialize()).AllMacros[0].RepressMs);
+        Assert.Equal(0, AppSettings.Parse("[macro]\nname=a\n").AllMacros[0].RepressMs);
+        Assert.Equal(100, AppSettings.Parse("[macro]\nrepress_ms=5\n").AllMacros[0].RepressMs);
     }
 
     [Fact]
@@ -279,14 +279,14 @@ public class ImageTriggerTests
     public void Settings_RoundTripImageFields()
     {
         var s = new AppSettings();
-        s.Macros.Add(new Macro
+        s.AddMacro(new Macro
         {
             Name = "icon", Source = TriggerSource.Image, ImagePath = @"C:\Users\me\AppData\Roaming\Curad\images\image-1.png",
             OutputKey = 0x45, MatchPercent = 87, ScanMs = 250, AreaX = -1920, AreaY = 10, AreaWidth = 400, AreaHeight = 300,
         });
-        var back = AppSettings.Parse(s.Serialize()).Macros[0];
+        var back = AppSettings.Parse(s.Serialize()).AllMacros[0];
         Assert.Equal(TriggerSource.Image, back.Source);
-        Assert.Equal(s.Macros[0].ImagePath, back.ImagePath);
+        Assert.Equal(s.AllMacros[0].ImagePath, back.ImagePath);
         Assert.Equal(87, back.MatchPercent);
         Assert.Equal(250, back.ScanMs);
         Assert.Equal(-1920, back.AreaX);
@@ -297,7 +297,7 @@ public class ImageTriggerTests
     [Fact]
     public void OldSettingsFiles_StillLoadAsKeyMacros()
     {
-        var m = AppSettings.Parse("[macro]\nname=a\ntrigger=117\noutput=69\nmatch_percent=5\nscan_ms=1\n").Macros[0];
+        var m = AppSettings.Parse("[macro]\nname=a\ntrigger=117\noutput=69\nmatch_percent=5\nscan_ms=1\n").AllMacros[0];
         Assert.Equal(TriggerSource.Key, m.Source);
         Assert.Equal(Macro.MinMatchPercent, m.MatchPercent);
         Assert.Equal(Macro.MinScanMs, m.ScanMs);
@@ -384,9 +384,8 @@ public class AppFilterTests
     [Fact]
     public void Settings_KeepTheApp()
     {
-        var s = new AppSettings();
-        s.Macros.Add(new Macro { Name = "m", AppName = "Game.exe", TriggerKey = Trigger, OutputKey = Out });
-        Assert.Equal("Game.exe", AppSettings.Parse(s.Serialize()).Macros[0].AppName);
-        Assert.Equal("", AppSettings.Parse("[macro]\nname=a\n").Macros[0].AppName);
+        // Old files kept the app on each macro; it now comes from the profile they end up in.
+        Assert.Equal("Game.exe", AppSettings.Parse("[macro]\nname=m\napp=Game.exe\n").AllMacros[0].AppName);
+        Assert.Equal("", AppSettings.Parse("[macro]\nname=a\n").AllMacros[0].AppName);
     }
 }

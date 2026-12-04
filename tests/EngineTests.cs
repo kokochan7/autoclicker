@@ -204,12 +204,12 @@ public class SettingsTests
     public void RoundTrip_KeepsEverything()
     {
         var s = new AppSettings { MacrosOn = false };
-        s.Macros.Add(new Macro { Name = "Spam E = fast\\nice\nline", TriggerKey = 0x05, OutputKey = 0x45, DelayMs = 200, HoldMs = 15, Mode = PlaybackMode.Queue, RepeatCount = 7, BlockTrigger = false, Enabled = false });
-        s.Macros.Add(new Macro { Name = "Two", TriggerKey = 0x75, OutputKey = 0x01, Mode = PlaybackMode.WhileHeld });
+        s.AddMacro(new Macro { Name = "Spam E = fast\\nice\nline", TriggerKey = 0x05, OutputKey = 0x45, DelayMs = 200, HoldMs = 15, Mode = PlaybackMode.Queue, RepeatCount = 7, BlockTrigger = false, Enabled = false });
+        s.AddMacro(new Macro { Name = "Two", TriggerKey = 0x75, OutputKey = 0x01, Mode = PlaybackMode.WhileHeld });
         var back = AppSettings.Parse(s.Serialize());
         Assert.False(back.MacrosOn);
-        Assert.Equal(2, back.Macros.Count);
-        var a = back.Macros[0];
+        Assert.Equal(2, back.AllMacros.Count);
+        var a = back.AllMacros[0];
         Assert.Equal("Spam E = fast\\nice\nline", a.Name);
         Assert.Equal(0x05, a.TriggerKey);
         Assert.Equal(0x45, a.OutputKey);
@@ -219,19 +219,19 @@ public class SettingsTests
         Assert.Equal(7, a.RepeatCount);
         Assert.False(a.BlockTrigger);
         Assert.False(a.Enabled);
-        Assert.Equal(PlaybackMode.WhileHeld, back.Macros[1].Mode);
+        Assert.Equal(PlaybackMode.WhileHeld, back.AllMacros[1].Mode);
     }
 
     [Fact]
     public void Parse_FixesBadValues()
     {
         var s = AppSettings.Parse("[macro]\ndelay_ms=0\nhold_ms=-5\nrepeat_count=abc\nmode=Banana\ntrigger=1\n[macro]\nmode=99\n");
-        Assert.Equal(Macro.MinDelayMs, s.Macros[0].DelayMs);
-        Assert.Equal(0, s.Macros[0].HoldMs);
-        Assert.Equal(5, s.Macros[0].RepeatCount);
-        Assert.Equal(PlaybackMode.Toggle, s.Macros[0].Mode);
-        Assert.Equal(0, s.Macros[0].TriggerKey); // left click is never a trigger
-        Assert.Equal(PlaybackMode.Toggle, s.Macros[1].Mode);
+        Assert.Equal(Macro.MinDelayMs, s.AllMacros[0].DelayMs);
+        Assert.Equal(0, s.AllMacros[0].HoldMs);
+        Assert.Equal(5, s.AllMacros[0].RepeatCount);
+        Assert.Equal(PlaybackMode.Toggle, s.AllMacros[0].Mode);
+        Assert.Equal(0, s.AllMacros[0].TriggerKey); // left click is never a trigger
+        Assert.Equal(PlaybackMode.Toggle, s.AllMacros[1].Mode);
     }
 
     [Fact]
@@ -240,12 +240,12 @@ public class SettingsTests
         string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ac-test-" + Guid.NewGuid());
         string path = System.IO.Path.Combine(dir, "settings.ini");
         var s = new AppSettings();
-        s.Macros.Add(new Macro { Name = "x", TriggerKey = 0x75, OutputKey = 0x45 });
+        s.AddMacro(new Macro { Name = "x", TriggerKey = 0x75, OutputKey = 0x45 });
         s.Save(path);
-        s.Macros[0].Name = "y";
+        s.AllMacros[0].Name = "y";
         s.Save(path); // overwrite path
-        Assert.Equal("y", AppSettings.Load(path).Macros[0].Name);
-        Assert.Empty(AppSettings.Load(path + ".missing").Macros);
+        Assert.Equal("y", AppSettings.Load(path).AllMacros[0].Name);
+        Assert.Empty(AppSettings.Load(path + ".missing").AllMacros);
         System.IO.Directory.Delete(dir, true);
     }
 }

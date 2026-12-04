@@ -112,11 +112,11 @@ public class ReviewFixTests
     {
         var s = new AppSettings();
         string own = Path.Combine(AppSettings.ImagesFolder, "image-1.png");
-        s.Macros.Add(new Macro { Name = "m", Source = TriggerSource.Image, ImagePath = own, OutputKey = 0x45, Tolerant = true, AnySize = true, FastCapture = true });
+        s.AddMacro(new Macro { Name = "m", Source = TriggerSource.Image, ImagePath = own, OutputKey = 0x45, Tolerant = true, AnySize = true, FastCapture = true });
         string text = s.Serialize();
         Assert.Contains("image=@images", text);
         Assert.DoesNotContain(AppSettings.ImagesFolder, text);
-        var back = AppSettings.Parse(text).Macros[0];
+        var back = AppSettings.Parse(text).AllMacros[0];
         Assert.Equal(own, back.ImagePath);
         Assert.True(back.Tolerant && back.AnySize && back.FastCapture);
     }

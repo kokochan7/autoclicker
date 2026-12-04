@@ -12,13 +12,21 @@ namespace AutoClicker
         public const string Name = "Curad";
     }
 
-    /// <summary>All saved state: the macro list and the master on/off switch.</summary>
+    /// <summary>All saved state: the profiles (each with its macros) and the master on/off switch.</summary>
     public sealed class AppSettings
     {
         public bool MacrosOn = true;
-        public List<Macro> Macros = new List<Macro>();
+        public List<Profile> Profiles = new List<Profile>();
 
-        /// <summary>%APPDATA%\Curad\settings.ini</summary>
+        /// <summary>Every macro of every profile, in order.</summary>
+        public List<Macro> AllMacros => Profiles.SelectMany(p => p.Macros).ToList();
+
+        /// <summary>There is always at least one profile to put macros in.</summary>
+        public void EnsureProfile()
+        {
+            if (Profiles.Count == 0) Profiles.Add(new Profile { Name = "Default" });
+        }
+
         public static string DefaultPath =>
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), AppInfo.Name, "settings.ini");
 
@@ -48,14 +56,15 @@ namespace AutoClicker
         {
             try
             {
-                if (!File.Exists(path)) return new AppSettings();
-                return Parse(File.ReadAllText(path, Encoding.UTF8));
+                if (File.Exists(path)) return Parse(File.ReadAllText(path, Encoding.UTF8));
             }
             catch (Exception)
             {
                 // A broken file should never stop the app from starting.
-                return new AppSettings();
             }
+            var empty = new AppSettings();
+            empty.EnsureProfile();
+            return empty;
         }
 
         /// <summary>Writes to a temp file first, then swaps it in, so a crash can't leave half a file.</summary>
@@ -74,37 +83,51 @@ namespace AutoClicker
             sb.AppendLine("# " + AppInfo.Name + " settings");
             sb.AppendLine("[app]");
             sb.AppendLine("macros_on=" + (MacrosOn ? "true" : "false"));
-            foreach (var m in Macros)
+            foreach (var p in Profiles)
             {
                 sb.AppendLine();
-                sb.AppendLine("[macro]");
-                sb.AppendLine("name=" + Escape(m.Name));
-                sb.AppendLine("enabled=" + (m.Enabled ? "true" : "false"));
-                sb.AppendLine("trigger=" + m.TriggerKey.ToString(CultureInfo.InvariantCulture));
-                sb.AppendLine("output=" + m.OutputKey.ToString(CultureInfo.InvariantCulture));
-                sb.AppendLine("delay_ms=" + m.DelayMs.ToString(CultureInfo.InvariantCulture));
-                sb.AppendLine("hold_ms=" + m.HoldMs.ToString(CultureInfo.InvariantCulture));
-                sb.AppendLine("mode=" + m.Mode);
-                sb.AppendLine("repeat_count=" + m.RepeatCount.ToString(CultureInfo.InvariantCulture));
-                sb.AppendLine("block_trigger=" + (m.BlockTrigger ? "true" : "false"));
-                sb.AppendLine("app=" + Escape(m.AppName));
-                sb.AppendLine("source=" + m.Source);
-                sb.AppendLine("image=" + Escape(ToStoredImagePath(m.ImagePath)));
-                sb.AppendLine("match_percent=" + m.MatchPercent.ToString(CultureInfo.InvariantCulture));
-                sb.AppendLine("scan_ms=" + m.ScanMs.ToString(CultureInfo.InvariantCulture));
-                sb.AppendLine("repress_ms=" + m.RepressMs.ToString(CultureInfo.InvariantCulture));
-                sb.AppendLine("tolerant=" + (m.Tolerant ? "true" : "false"));
-                sb.AppendLine("any_size=" + (m.AnySize ? "true" : "false"));
-                sb.AppendLine("fast_capture=" + (m.FastCapture ? "true" : "false"));
-                sb.AppendLine("area=" + string.Join(",", new[] { m.AreaX, m.AreaY, m.AreaWidth, m.AreaHeight }.Select(v => v.ToString(CultureInfo.InvariantCulture))));
+                sb.AppendLine("[profile]");
+                sb.AppendLine("name=" + Escape(p.Name));
+                sb.AppendLine("enabled=" + (p.Enabled ? "true" : "false"));
+                sb.AppendLine("app=" + Escape(p.AppName));
+                sb.AppendLine("toggle_key=" + p.ToggleKey.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("beep=" + (p.Beep ? "true" : "false"));
+                foreach (var m in p.Macros) SerializeMacro(sb, m);
             }
             return sb.ToString();
+        }
+
+        private static void SerializeMacro(StringBuilder sb, Macro m)
+        {
+            sb.AppendLine();
+            sb.AppendLine("[macro]");
+            sb.AppendLine("name=" + Escape(m.Name));
+            sb.AppendLine("enabled=" + (m.Enabled ? "true" : "false"));
+            sb.AppendLine("trigger=" + m.TriggerKey.ToString(CultureInfo.InvariantCulture));
+            sb.AppendLine("output=" + m.OutputKey.ToString(CultureInfo.InvariantCulture));
+            sb.AppendLine("delay_ms=" + m.DelayMs.ToString(CultureInfo.InvariantCulture));
+            sb.AppendLine("hold_ms=" + m.HoldMs.ToString(CultureInfo.InvariantCulture));
+            sb.AppendLine("mode=" + m.Mode);
+            sb.AppendLine("repeat_count=" + m.RepeatCount.ToString(CultureInfo.InvariantCulture));
+            sb.AppendLine("block_trigger=" + (m.BlockTrigger ? "true" : "false"));
+            sb.AppendLine("source=" + m.Source);
+            sb.AppendLine("image=" + Escape(ToStoredImagePath(m.ImagePath)));
+            sb.AppendLine("match_percent=" + m.MatchPercent.ToString(CultureInfo.InvariantCulture));
+            sb.AppendLine("scan_ms=" + m.ScanMs.ToString(CultureInfo.InvariantCulture));
+            sb.AppendLine("repress_ms=" + m.RepressMs.ToString(CultureInfo.InvariantCulture));
+            sb.AppendLine("tolerant=" + (m.Tolerant ? "true" : "false"));
+            sb.AppendLine("any_size=" + (m.AnySize ? "true" : "false"));
+            sb.AppendLine("fast_capture=" + (m.FastCapture ? "true" : "false"));
+            sb.AppendLine("area=" + string.Join(",", new[] { m.AreaX, m.AreaY, m.AreaWidth, m.AreaHeight }.Select(v => v.ToString(CultureInfo.InvariantCulture))));
         }
 
         public static AppSettings Parse(string text)
         {
             var s = new AppSettings();
             Macro cur = null;
+            Profile prof = null;
+            // Files from before profiles: macros with no [profile] above them, each with its own app.
+            var loose = new List<Macro>();
             string section = "";
             foreach (var raw in text.Split('\n'))
             {
@@ -116,7 +139,13 @@ namespace AutoClicker
                     if (section == "macro")
                     {
                         cur = new Macro();
-                        s.Macros.Add(cur);
+                        if (prof != null) prof.Macros.Add(cur); else loose.Add(cur);
+                    }
+                    else if (section == "profile")
+                    {
+                        prof = new Profile();
+                        s.Profiles.Add(prof);
+                        cur = null;
                     }
                     continue;
                 }
@@ -128,6 +157,17 @@ namespace AutoClicker
                 if (section == "app")
                 {
                     if (key == "macros_on") s.MacrosOn = ParseBool(val, true);
+                }
+                else if (section == "profile" && prof != null)
+                {
+                    switch (key)
+                    {
+                        case "name": prof.Name = Unescape(val); break;
+                        case "enabled": prof.Enabled = ParseBool(val, true); break;
+                        case "app": prof.AppName = Unescape(val); break;
+                        case "toggle_key": prof.ToggleKey = ParseInt(val, 0); break;
+                        case "beep": prof.Beep = ParseBool(val, true); break;
+                    }
                 }
                 else if (section == "macro" && cur != null)
                 {
@@ -170,7 +210,22 @@ namespace AutoClicker
                     }
                 }
             }
-            foreach (var m in s.Macros) m.Normalize();
+            // Old macros go into one profile per app they were limited to, so each keeps working the same way.
+            var byApp = new List<Profile>();
+            foreach (var m in loose)
+            {
+                string app = Macro.CleanApp(m.AppName);
+                var p = byApp.FirstOrDefault(x => string.Equals(x.AppName, app, StringComparison.OrdinalIgnoreCase));
+                if (p == null)
+                {
+                    p = new Profile { AppName = app, Name = app.Length == 0 ? "Default" : Profile.NameForApp(app) };
+                    byApp.Add(p);
+                }
+                p.Macros.Add(m);
+            }
+            s.Profiles.InsertRange(0, byApp);
+            s.EnsureProfile();
+            foreach (var p in s.Profiles) p.Normalize();
             return s;
         }
 
