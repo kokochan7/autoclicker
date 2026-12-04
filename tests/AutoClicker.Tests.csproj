@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Tests the platform-independent parts (macro model, settings file, playback engine) on any OS. -->
+  <!-- Tests the platform-independent parts (macro model, settings file, playback engine, image matching) on any OS. -->
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <IsPackable>false</IsPackable>
@@ -9,6 +9,10 @@
     <Compile Include="..\src\Macro.cs" Link="Macro.cs" />
     <Compile Include="..\src\Settings.cs" Link="Settings.cs" />
     <Compile Include="..\src\MacroEngine.cs" Link="MacroEngine.cs" />
+    <Compile Include="..\src\ImageMatcher.cs" Link="ImageMatcher.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="assets\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />

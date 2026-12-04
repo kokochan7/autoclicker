@@ -240,6 +240,24 @@ namespace AutoClicker
             _runners = list.ToArray();
         }
 
+        /// <summary>The current macros, in the same order as the list they were set from.</summary>
+        public MacroRunner[] Runners => _runners;
+
+        /// <summary>
+        /// Image triggers: the icon appearing counts as the trigger going down, and it going away as the
+        /// trigger coming up. So "Play once" presses once per appearance, and "While held" repeats while it shows.
+        /// </summary>
+        public void SetImageVisible(MacroRunner r, bool visible)
+        {
+            if (visible)
+            {
+                if (!_on || !r.Macro.Enabled || !r.Macro.IsComplete) return;
+                r.TriggerDown();
+            }
+            else r.TriggerUp();
+            PlayingChanged?.Invoke();
+        }
+
         public void StopAll()
         {
             foreach (var r in _runners) r.Stop();
@@ -284,7 +302,7 @@ namespace AutoClicker
             foreach (var r in _runners)
             {
                 var m = r.Macro;
-                if (!m.Enabled || !m.IsComplete || m.TriggerKey != vk) continue;
+                if (m.Source != TriggerSource.Key || !m.Enabled || !m.IsComplete || m.TriggerKey != vk) continue;
                 any = true;
                 if (down) r.TriggerDown(); else r.TriggerUp();
                 if (m.BlockTrigger) block = true;

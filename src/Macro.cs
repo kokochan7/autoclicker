@@ -18,13 +18,26 @@ namespace AutoClicker
         Queue = 4,
     }
 
-    /// <summary>One macro: a trigger key that plays an output key with a delay.</summary>
+    /// <summary>What starts a macro.</summary>
+    public enum TriggerSource
+    {
+        /// <summary>A key or mouse button press.</summary>
+        Key = 0,
+        /// <summary>A reference image showing up on screen. "Pressed" while it is visible.</summary>
+        Image = 1,
+    }
+
+    /// <summary>One macro: a trigger (key or on-screen image) that plays an output key with a delay.</summary>
     public sealed class Macro
     {
         public const int MinDelayMs = 1;
         public const int MaxDelayMs = 600000;
         public const int MaxHoldMs = 10000;
         public const int MaxRepeatCount = 100000;
+        public const int MinMatchPercent = 50;
+        public const int MaxMatchPercent = 100;
+        public const int MinScanMs = 30;
+        public const int MaxScanMs = 10000;
 
         public string Name = "New macro";
         public bool Enabled = true;
@@ -49,7 +62,24 @@ namespace AutoClicker
         /// <summary>When true the trigger key's normal action is blocked while macros are on.</summary>
         public bool BlockTrigger = true;
 
-        public bool IsComplete => TriggerKey != 0 && OutputKey != 0;
+        public TriggerSource Source = TriggerSource.Key;
+
+        /// <summary>Image trigger: full path of the reference picture (a PNG in the settings folder).</summary>
+        public string ImagePath = "";
+
+        /// <summary>Image trigger: how close the screen has to match the picture, in percent.</summary>
+        public int MatchPercent = 90;
+
+        /// <summary>Image trigger: how often the screen is checked, in ms.</summary>
+        public int ScanMs = 200;
+
+        /// <summary>Image trigger: part of the screen to search, in screen pixels. Width 0 means every screen.</summary>
+        public int AreaX, AreaY, AreaWidth, AreaHeight;
+
+        public bool HasArea => AreaWidth > 0 && AreaHeight > 0;
+
+        public bool IsComplete => OutputKey != 0 &&
+            (Source == TriggerSource.Image ? !string.IsNullOrEmpty(ImagePath) : TriggerKey != 0);
 
         public Macro Clone() => (Macro)MemberwiseClone();
 
@@ -61,6 +91,11 @@ namespace AutoClicker
             HoldMs = Clamp(HoldMs, 0, MaxHoldMs);
             RepeatCount = Clamp(RepeatCount, 1, MaxRepeatCount);
             if (!Enum.IsDefined(typeof(PlaybackMode), Mode)) Mode = PlaybackMode.Toggle;
+            if (!Enum.IsDefined(typeof(TriggerSource), Source)) Source = TriggerSource.Key;
+            if (ImagePath == null) ImagePath = "";
+            MatchPercent = Clamp(MatchPercent, MinMatchPercent, MaxMatchPercent);
+            ScanMs = Clamp(ScanMs, MinScanMs, MaxScanMs);
+            if (AreaWidth <= 0 || AreaHeight <= 0) AreaX = AreaY = AreaWidth = AreaHeight = 0;
             // Left mouse is never a trigger: it would make the app's own window unclickable.
             if (TriggerKey == KeyNames.VK_LBUTTON) TriggerKey = 0;
         }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 
 namespace AutoClicker
@@ -20,6 +21,10 @@ namespace AutoClicker
         /// <summary>%APPDATA%\Curad\settings.ini</summary>
         public static string DefaultPath =>
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), AppInfo.Name, "settings.ini");
+
+        /// <summary>%APPDATA%\Curad\images: copies of the pictures image triggers watch for.</summary>
+        public static string ImagesFolder =>
+            Path.Combine(Path.GetDirectoryName(DefaultPath), "images");
 
         /// <summary>Folders earlier versions used, newest first, so saved macros carry over.</summary>
         private static readonly string[] OldFolders = { "Click++", "AutoClicker" };
@@ -82,6 +87,11 @@ namespace AutoClicker
                 sb.AppendLine("mode=" + m.Mode);
                 sb.AppendLine("repeat_count=" + m.RepeatCount.ToString(CultureInfo.InvariantCulture));
                 sb.AppendLine("block_trigger=" + (m.BlockTrigger ? "true" : "false"));
+                sb.AppendLine("source=" + m.Source);
+                sb.AppendLine("image=" + Escape(m.ImagePath));
+                sb.AppendLine("match_percent=" + m.MatchPercent.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("scan_ms=" + m.ScanMs.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("area=" + string.Join(",", new[] { m.AreaX, m.AreaY, m.AreaWidth, m.AreaHeight }.Select(v => v.ToString(CultureInfo.InvariantCulture))));
             }
             return sb.ToString();
         }
@@ -126,6 +136,23 @@ namespace AutoClicker
                         case "hold_ms": cur.HoldMs = ParseInt(val, 20); break;
                         case "repeat_count": cur.RepeatCount = ParseInt(val, 5); break;
                         case "block_trigger": cur.BlockTrigger = ParseBool(val, true); break;
+                        case "source":
+                            TriggerSource src;
+                            if (Enum.TryParse(val, true, out src) && Enum.IsDefined(typeof(TriggerSource), src)) cur.Source = src;
+                            break;
+                        case "image": cur.ImagePath = Unescape(val); break;
+                        case "match_percent": cur.MatchPercent = ParseInt(val, 90); break;
+                        case "scan_ms": cur.ScanMs = ParseInt(val, 200); break;
+                        case "area":
+                            var parts = val.Split(',');
+                            if (parts.Length == 4)
+                            {
+                                cur.AreaX = ParseInt(parts[0].Trim(), 0);
+                                cur.AreaY = ParseInt(parts[1].Trim(), 0);
+                                cur.AreaWidth = ParseInt(parts[2].Trim(), 0);
+                                cur.AreaHeight = ParseInt(parts[3].Trim(), 0);
+                            }
+                            break;
                         case "mode":
                             PlaybackMode mode;
                             if (Enum.TryParse(val, true, out mode) && Enum.IsDefined(typeof(PlaybackMode), mode)) cur.Mode = mode;

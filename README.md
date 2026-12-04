@@ -1,8 +1,8 @@
 # Curad
 
-A small Windows 10/11 app that repeats a key or mouse click when you press a trigger key, with a delay you set in milliseconds. It works with any keyboard, including the SteelSeries Apex 3, and doesn't need SteelSeries GG or any other vendor software running.
+A small Windows 10/11 app that repeats a key or mouse click when you press a trigger key, or when a chosen icon shows up on screen, with a delay you set in milliseconds. It works with any keyboard, including the SteelSeries Apex 3, and doesn't need SteelSeries GG or any other vendor software running.
 
-It is one 66 KB `.exe` with nothing to install. It uses .NET Framework 4.8, which is already part of Windows 10 and 11.
+It is one small (under 100 KB) `.exe` with nothing to install. It uses .NET Framework 4.8, which is already part of Windows 10 and 11.
 
 ## Using it
 
@@ -27,6 +27,26 @@ Changes save automatically. Closing the window keeps the app running in the syst
 **Hold each press (ms)** is how long each key stays down. Some games miss presses shorter than about 15 to 30 ms. It is always kept shorter than the delay.
 
 **Block the trigger key's normal action** stops the trigger key from also doing its usual job while macros are on.
+
+## Pressing a key when an icon appears
+
+A macro can start from a picture on screen instead of a key:
+
+1. Set **Start when** to **An image appears on screen**.
+2. Under **Image to watch for**, click **Capture from screen**, then drag a tight box around the icon while it's showing in the game. (Or use **Load image file...** for a screenshot you already have. Capturing is better because it matches the size the game draws it.)
+3. Click **Key to press** and press the key or mouse button to send.
+4. Leave **Playback option** on **Play once**.
+
+Now each time the icon appears, the key is pressed once. It won't press again while the icon stays up; it has to go away and come back first. The other playback options work too: **Play while assigned key is pressed** repeats the key for as long as the icon is showing.
+
+| Setting | What it does |
+| --- | --- |
+| Match needed (%) | How close the screen has to look to the picture. 90 is a good start. Lower it if the icon is missed (glow, animation), raise it if it fires on the wrong thing. |
+| Check screen every (ms) | How often to look. 200 ms is quick enough for most things; smaller is faster but uses more CPU. |
+| Where to look | **Pick area** limits the search to part of the screen, which is faster and avoids false matches. **Whole screen** searches every monitor. |
+| Live | Shows the best match it currently sees, so you can tune the match percentage. |
+
+The screen is only watched while macros are on, and Curad's own window is ignored, so its preview never counts. If the game uses exclusive fullscreen and nothing is ever found, switch it to borderless or windowed mode. Pictures are kept in `%APPDATA%\Curad\images`.
 
 ## Good to know
 
