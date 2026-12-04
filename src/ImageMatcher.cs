@@ -3,12 +3,62 @@ using System.Collections.Generic;
 
 namespace AutoClicker
 {
-    /// <summary>A plain block of 32-bit pixels (0xAARRGGBB), so matching works without System.Drawing.</summary>
-    public sealed class PixelImage
+    /// <summary>
+    /// Something the matcher can search: a plain pixel array, or (in the app) a captured bitmap read in place,
+    /// so a 4K frame doesn't have to be copied before it is shrunk.
+    /// </summary>
+    public interface IPixelSource
     {
-        public readonly int Width;
-        public readonly int Height;
+        int Width { get; }
+        int Height { get; }
+        /// <summary>Shrunk by a whole factor (see <see cref="PixelImage.Downscale(int, int[])"/>), reusing the buffer if it fits.</summary>
+        PixelImage Downscale(int f, int[] reuse);
+        /// <summary>A copy of one rectangle, reusing the buffer if it fits.</summary>
+        PixelImage Crop(int x, int y, int w, int h, int[] reuse);
+    }
+
+    /// <summary>A plain block of 32-bit pixels (0xAARRGGBB), so matching works without System.Drawing.</summary>
+    public sealed class PixelImage : IPixelSource
+    {
+        public int Width { get; }
+        public int Height { get; }
         public readonly int[] Px;
+
+        public PixelImage Crop(int x, int y, int w, int h, int[] reuse)
+        {
+            var px = reuse != null && reuse.Length >= w * h ? reuse : new int[w * h];
+            for (int row = 0; row < h; row++) Array.Copy(Px, (y + row) * Width + x, px, row * w, w);
+            return new PixelImage(w, h, px);
+        }
+
+        /// <summary>Resized with bilinear filtering (alpha included), for looking at other sizes.</summary>
+        public PixelImage Resize(int w, int h)
+        {
+            var o = new PixelImage(w, h);
+            for (int y = 0; y < h; y++)
+            {
+                double sy = Math.Max(0, (y + 0.5) * Height / h - 0.5);
+                int y0 = Math.Min(Height - 1, (int)sy), y1 = Math.Min(Height - 1, y0 + 1);
+                double fy = sy - y0;
+                for (int x = 0; x < w; x++)
+                {
+                    double sx = Math.Max(0, (x + 0.5) * Width / w - 0.5);
+                    int x0 = Math.Min(Width - 1, (int)sx), x1 = Math.Min(Width - 1, x0 + 1);
+                    double fx = sx - x0;
+                    int c00 = Px[y0 * Width + x0], c10 = Px[y0 * Width + x1], c01 = Px[y1 * Width + x0], c11 = Px[y1 * Width + x1];
+                    int result = 0;
+                    for (int shift = 0; shift < 32; shift += 8)
+                    {
+                        double top = ((c00 >> shift) & 0xFF) * (1 - fx) + ((c10 >> shift) & 0xFF) * fx;
+                        double bottom = ((c01 >> shift) & 0xFF) * (1 - fx) + ((c11 >> shift) & 0xFF) * fx;
+                        int v = (int)Math.Round(top * (1 - fy) + bottom * fy);
+                        result |= (v & 0xFF) << shift;
+                    }
+                    o.Px[y * w + x] = result;
+                }
+            }
+            return o;
+        }
 
         public PixelImage(int width, int height, int[] px = null)
         {
@@ -77,6 +127,8 @@ namespace AutoClicker
         public bool Found;
         /// <summary>Top-left corner of the best spot, in the searched image's pixels.</summary>
         public int X, Y;
+        /// <summary>Size of the matched picture (differs from the original when other sizes are searched).</summary>
+        public int Width, Height;
         /// <summary>0..1, where 1 is a pixel-perfect match. Negative when nothing came close.</summary>
         public double Score;
     }
@@ -104,7 +156,11 @@ namespace AutoClicker
             // A grid of fully opaque cells with the template's total red, green and blue in each. Used for a
             // cheap lower bound on the difference, so most spots are rejected without touching their pixels.
             // Cells come in levels (1×1, 2×2, 4×4); each level on its own is a valid bound, and the cheap ones go first.
-            public int[] CellX0, CellY0, CellX1, CellY1, CellR, CellG, CellB;
+            public int[] CellX0, CellY0, CellX1, CellY1, CellR, CellG, CellB, CellN;
+            /// <summary>Average colour of the template's visible pixels (for brightness-tolerant matching).</summary>
+            public int MeanR, MeanG, MeanB;
+            /// <summary>True when cell 0 covers the whole template (no see-through pixels).</summary>
+            public bool WholeCell;
             public int[] LevelEnd;
         }
 
@@ -197,6 +253,12 @@ namespace AutoClicker
             p.LevelEnd = levelEnd.ToArray();
             p.CellX0 = x0.ToArray(); p.CellY0 = y0.ToArray(); p.CellX1 = x1.ToArray(); p.CellY1 = y1.ToArray();
             p.CellR = sr.ToArray(); p.CellG = sg.ToArray(); p.CellB = sb.ToArray();
+            p.CellN = new int[p.CellR.Length];
+            for (int i = 0; i < p.CellN.Length; i++) p.CellN[i] = (p.CellX1[i] - p.CellX0[i]) * (p.CellY1[i] - p.CellY0[i]);
+            p.WholeCell = p.LevelEnd.Length > 0 && p.LevelEnd[0] == 1;
+            long mr = 0, mg = 0, mb = 0;
+            for (int k = 0; k < p.Count; k++) { mr += p.R[k]; mg += p.G[k]; mb += p.B[k]; }
+            if (p.Count > 0) { p.MeanR = (int)(mr / p.Count); p.MeanG = (int)(mg / p.Count); p.MeanB = (int)(mb / p.Count); }
         }
     }
 
@@ -209,7 +271,10 @@ namespace AutoClicker
     {
         private const int MaxCandidates = 6;
 
-        public static MatchResult Find(PixelImage screen, MatchTemplate t, double minScore)
+        /// <summary>Biggest overall brightness change that tolerant matching will ignore, per colour channel.</summary>
+        public const int MaxShift = 96;
+
+        public static MatchResult Find(IPixelSource screen, MatchTemplate t, double minScore, bool tolerant = false)
         {
             var none = new MatchResult { Score = -1 };
             if (screen == null || t == null || screen.Width < t.Width || screen.Height < t.Height) return none;
@@ -218,75 +283,111 @@ namespace AutoClicker
             double coarseMin = Math.Max(0.5, minScore - 0.12);
             var candidates = new List<(int x, int y, double s)>();
 
-            if (t.Factor > 1)
+            int f = t.Factor;
+            if (f > 1)
             {
                 // Reuse this thread's buffer: a 4K screen shrinks to a few hundred KB, checked several times a second.
-                var small = screen.Downscale(t.Factor, _smallBuffer);
+                var small = screen.Downscale(f, _smallBuffer);
                 if (small != null) _smallBuffer = small.Px;
                 if (small == null || small.Width < t.CoarseWidth || small.Height < t.CoarseHeight) return none;
-                Scan(small, t.Coarse, t.CoarseWidth, t.CoarseHeight, coarseMin, candidates);
+                Scan(small, t.Coarse, t.CoarseWidth, t.CoarseHeight, coarseMin, candidates, tolerant);
             }
             else
             {
-                Scan(screen, t.Full, t.Width, t.Height, coarseMin, candidates);
+                var whole = screen as PixelImage ?? screen.Crop(0, 0, screen.Width, screen.Height, null);
+                Scan(whole, t.Full, t.Width, t.Height, coarseMin, candidates, tolerant);
             }
             if (candidates.Count == 0) return none;
 
             var best = none;
-            int f = t.Factor;
             // The template's pixels are already in random order, so the first few hundred are a fair sample.
             int sample = Math.Min(t.Full.Count, Math.Max(64, t.Full.Count / 8));
             foreach (var c in candidates)
             {
-                // Step 1: find the best spot near the candidate using the sample only.
+                // Only the pixels around this candidate are needed at full resolution: copy just that patch.
                 int cx = c.x * f, cy = c.y * f;
-                int x0 = Math.Max(0, cx - f), x1 = Math.Min(screen.Width - t.Width, cx + f);
-                int y0 = Math.Max(0, cy - f), y1 = Math.Min(screen.Height - t.Height, cy + f);
+                int x0 = Math.Max(0, cx - f - 1), x1 = Math.Min(screen.Width - t.Width, cx + f + 1);
+                int y0 = Math.Max(0, cy - f - 1), y1 = Math.Min(screen.Height - t.Height, cy + f + 1);
+                if (x1 < x0 || y1 < y0) continue;
+                var patch = screen.Crop(x0, y0, x1 - x0 + t.Width, y1 - y0 + t.Height, _patchBuffer);
+                _patchBuffer = patch.Px;
+
+                // Step 1: find the best spot near the candidate using the sample only.
                 int bx = -1, by = -1;
                 double bs = -1;
-                for (int y = y0; y <= y1; y++)
-                    for (int x = x0; x <= x1; x++)
+                for (int y = 0; y <= patch.Height - t.Height; y++)
+                    for (int x = 0; x <= patch.Width - t.Width; x++)
                     {
-                        double s = ScoreAt(screen, t.Full, x, y, Math.Max(coarseMin - 0.05, bs), sample);
+                        double s = ScoreAt(patch, t.Full, x, y, Math.Max(coarseMin - 0.05, bs), sample, tolerant);
                         if (s > bs) { bs = s; bx = x; by = y; }
                     }
                 if (bx < 0) continue;
 
                 // Step 2: score that spot and its neighbours with every pixel.
-                for (int y = Math.Max(0, by - 1); y <= Math.Min(screen.Height - t.Height, by + 1); y++)
-                    for (int x = Math.Max(0, bx - 1); x <= Math.Min(screen.Width - t.Width, bx + 1); x++)
+                for (int y = Math.Max(0, by - 1); y <= Math.Min(patch.Height - t.Height, by + 1); y++)
+                    for (int x = Math.Max(0, bx - 1); x <= Math.Min(patch.Width - t.Width, bx + 1); x++)
                     {
-                        double s = ScoreAt(screen, t.Full, x, y, Math.Max(coarseMin, best.Score));
-                        if (s > best.Score) best = new MatchResult { X = x, Y = y, Score = s };
+                        double s = ScoreAt(patch, t.Full, x, y, Math.Max(coarseMin, best.Score), -1, tolerant);
+                        if (s > best.Score) best = new MatchResult { X = x0 + x, Y = y0 + y, Score = s, Width = t.Width, Height = t.Height };
                     }
             }
             best.Found = best.Score >= minScore;
             return best;
         }
 
-        /// <summary>Score at one spot, or -1 as soon as it is certain to be below <paramref name="floor"/>.</summary>
-        internal static double ScoreAt(PixelImage img, MatchTemplate.Points p, int x, int y, double floor, int count = -1)
+        /// <summary>Tries each template (for example the picture at several sizes) and returns the first that matches, else the best score seen.</summary>
+        public static MatchResult FindAny(IPixelSource screen, IList<MatchTemplate> templates, double minScore, bool tolerant = false)
+        {
+            var best = new MatchResult { Score = -1 };
+            foreach (var t in templates)
+            {
+                var r = Find(screen, t, minScore, tolerant);
+                if (r.Found) return r;
+                if (r.Score > best.Score) best = r;
+            }
+            return best;
+        }
+
+        /// <summary>
+        /// Score at one spot, or -1 as soon as it is certain to be below <paramref name="floor"/>. Tolerant: the
+        /// average colour difference over the sample is subtracted first, so a brighter or darker icon still matches.
+        /// </summary>
+        internal static double ScoreAt(PixelImage img, MatchTemplate.Points p, int x, int y, double floor, int count = -1, bool tolerant = false)
         {
             int n = count < 0 ? p.Count : count;
-            long limit = (long)Math.Floor((1 - floor) * 765.0 * n);
-            long sum = 0;
             int stride = img.Width;
             int baseIdx = y * stride + x;
             var px = img.Px;
+            int offR = 0, offG = 0, offB = 0;
+            if (tolerant)
+            {
+                int m = Math.Min(n, Math.Max(32, n / 4));
+                long sr = 0, sg = 0, sb = 0;
+                for (int k = 0; k < m; k++)
+                {
+                    int c = px[baseIdx + p.Dy[k] * stride + p.Dx[k]];
+                    sr += ((c >> 16) & 0xFF) - p.R[k]; sg += ((c >> 8) & 0xFF) - p.G[k]; sb += (c & 0xFF) - p.B[k];
+                }
+                offR = ClampShift((int)(sr / m)); offG = ClampShift((int)(sg / m)); offB = ClampShift((int)(sb / m));
+            }
+            long limit = (long)Math.Floor((1 - floor) * 765.0 * n);
+            long sum = 0;
             for (int k = 0; k < n; k++)
             {
                 int c = px[baseIdx + p.Dy[k] * stride + p.Dx[k]];
-                int dr = ((c >> 16) & 0xFF) - p.R[k];
-                int dg = ((c >> 8) & 0xFF) - p.G[k];
-                int db = (c & 0xFF) - p.B[k];
+                int dr = ((c >> 16) & 0xFF) - p.R[k] - offR;
+                int dg = ((c >> 8) & 0xFF) - p.G[k] - offG;
+                int db = (c & 0xFF) - p.B[k] - offB;
                 sum += (dr < 0 ? -dr : dr) + (dg < 0 ? -dg : dg) + (db < 0 ? -db : db);
                 if (sum > limit) return -1;
             }
             return 1.0 - sum / (765.0 * n);
         }
 
+        private static int ClampShift(int v) => v < -MaxShift ? -MaxShift : (v > MaxShift ? MaxShift : v);
+
         /// <summary>Summed-area tables of one colour channel each: any rectangle's total in four lookups.</summary>
-        [ThreadStatic] private static int[] _smallBuffer;
+        [ThreadStatic] private static int[] _smallBuffer, _patchBuffer;
         [ThreadStatic] private static int[] _satR, _satG, _satB;
 
         private static int[] Reuse(ref int[] buf, int size)
@@ -319,7 +420,7 @@ namespace AutoClicker
 
         private static int Abs(int v) => v < 0 ? -v : v;
 
-        private static void Scan(PixelImage img, MatchTemplate.Points p, int tw, int th, double min, List<(int x, int y, double s)> keep)
+        private static void Scan(PixelImage img, MatchTemplate.Points p, int tw, int th, double min, List<(int x, int y, double s)> keep, bool tolerant)
         {
             int maxX = img.Width - tw, maxY = img.Height - th;
             int[] satR, satG, satB;
@@ -347,21 +448,32 @@ namespace AutoClicker
                     // Over a block of pixels, the summed difference is at least the difference of the sums,
                     // so this never rejects a spot that the full check would accept.
                     int o = y * sw + x;
+                    // Tolerant: estimate the brightness shift here from the whole-template cell (cheap), and
+                    // compare cells after removing it. Sum|x - c| >= |Sum x - n*c| keeps it a safe bound.
+                    int offR = 0, offG = 0, offB = 0;
+                    if (tolerant && p.WholeCell)
+                    {
+                        int n0 = p.CellN[0];
+                        offR = ClampShift((satR[o + d[0]] - satR[o + b[0]] - satR[o + c[0]] + satR[o + a[0]] - p.CellR[0]) / n0);
+                        offG = ClampShift((satG[o + d[0]] - satG[o + b[0]] - satG[o + c[0]] + satG[o + a[0]] - p.CellG[0]) / n0);
+                        offB = ClampShift((satB[o + d[0]] - satB[o + b[0]] - satB[o + c[0]] + satB[o + a[0]] - p.CellB[0]) / n0);
+                    }
+                    bool useBound = !tolerant || p.WholeCell;
                     long bound = 0;
-                    for (int lv = 0, i = 0; lv < p.LevelEnd.Length && bound <= limit; lv++)
+                    for (int lv = 0, i = 0; useBound && lv < p.LevelEnd.Length && bound <= limit; lv++)
                     {
                         bound = 0;
                         for (int end = p.LevelEnd[lv]; i < end; i++)
                         {
-                            int oa = o + a[i], ob = o + b[i], oc = o + c[i], od = o + d[i];
-                            bound += Abs(satR[od] - satR[ob] - satR[oc] + satR[oa] - p.CellR[i])
-                                   + Abs(satG[od] - satG[ob] - satG[oc] + satG[oa] - p.CellG[i])
-                                   + Abs(satB[od] - satB[ob] - satB[oc] + satB[oa] - p.CellB[i]);
+                            int oa = o + a[i], ob = o + b[i], oc = o + c[i], od = o + d[i], cn = p.CellN[i];
+                            bound += Abs(satR[od] - satR[ob] - satR[oc] + satR[oa] - p.CellR[i] - cn * offR)
+                                   + Abs(satG[od] - satG[ob] - satG[oc] + satG[oa] - p.CellG[i] - cn * offG)
+                                   + Abs(satB[od] - satB[ob] - satB[oc] + satB[oa] - p.CellB[i] - cn * offB);
                         }
                     }
                     if (bound > limit) continue;
 
-                    double s = ScoreAt(img, p, x, y, floor);
+                    double s = ScoreAt(img, p, x, y, floor, -1, tolerant);
                     if (s < 0) continue;
                     Insert(keep, x, y, s, Math.Max(2, Math.Min(tw, th) / 2));
                 }

@@ -11,8 +11,30 @@ namespace AutoClicker
 
         private static readonly int InputSize = Marshal.SizeOf(typeof(Native.INPUT));
 
-        public void Down(int vk) => Send(vk, true);
-        public void Up(int vk) => Send(vk, false);
+        private readonly object _gate = new object();
+        private readonly System.Collections.Generic.Dictionary<int, int> _held = new System.Collections.Generic.Dictionary<int, int>();
+
+        public void Down(int vk)
+        {
+            lock (_gate) { int n; _held.TryGetValue(vk, out n); _held[vk] = n + 1; }
+            // Windows gives no error when it drops our input for an app running as administrator, so check it here.
+            ForegroundApp.NotePress();
+            Send(vk, true);
+        }
+
+        public void Up(int vk)
+        {
+            Send(vk, false);
+            lock (_gate) { int n; if (_held.TryGetValue(vk, out n)) { if (n <= 1) _held.Remove(vk); else _held[vk] = n - 1; } }
+        }
+
+        /// <summary>Releases every key we pressed and haven't released yet (on exit, so nothing is left stuck down).</summary>
+        public void ReleaseAll()
+        {
+            int[] keys;
+            lock (_gate) { keys = new int[_held.Count]; _held.Keys.CopyTo(keys, 0); _held.Clear(); }
+            foreach (int vk in keys) Send(vk, false);
+        }
 
         private static void Send(int vk, bool down)
         {

@@ -13,22 +13,32 @@ namespace AutoClicker
     }
 
     /// <summary>
-    /// Plays one macro. Trigger presses come in on the hook thread; playback runs on its own thread
-    /// so the hook never waits.
+    /// Plays one macro. Trigger presses come in on the hook thread and only flip some state and wake the
+    /// macro's own worker thread, so the hook never waits and never creates threads. One worker per macro
+    /// also means two playbacks of the same macro can never overlap.
     /// </summary>
     public sealed class MacroRunner
     {
+        /// <summary>
+        /// Told true when this macro starts playing and false when it goes idle. The app uses it to switch the
+        /// 1 ms Windows timer on only while something plays.
+        /// </summary>
+        public static Action<bool> PlayingHint;
+
         private readonly Macro _m;
         private readonly IKeyOutput _out;
+        private readonly Func<bool> _inTargetApp;
         private readonly object _gate = new object();
+        private readonly AutoResetEvent _wake = new AutoResetEvent(false);
 
-        private CancellationTokenSource _cts;
-        private Thread _thread;      // the playback thread that is currently "live", or null
-        private Thread _lastThread;  // the most recent thread, so a new one can wait for it to finish
+        private Thread _worker;
+        private CancellationTokenSource _cts; // the current playback, or null when idle
+        private bool _active;                 // a playback is running or about to (what IsPlaying reports)
+        private bool _busy;                   // the worker is inside a playback right now
+        private bool _retired;                // replaced by a newer copy of the macro: never start again
+        private bool _hinted;
         private int _pendingRuns;
         private bool _triggerDown;
-
-        private readonly Func<bool> _inTargetApp;
 
         /// <param name="inTargetApp">
         /// Asked before every press. False skips the press, so a macro limited to one app never types into another.
@@ -42,13 +52,15 @@ namespace AutoClicker
 
         public Macro Macro => _m;
 
-        public bool IsPlaying { get { lock (_gate) return _thread != null; } }
+        public bool IsPlaying { get { lock (_gate) return _active; } }
+
+        public bool IsRetired { get { lock (_gate) return _retired; } }
 
         public void TriggerDown()
         {
             lock (_gate)
             {
-                if (_triggerDown) return; // Windows repeats key-down while a key is held; ignore that.
+                if (_retired || _triggerDown) return; // Windows repeats key-down while a key is held; ignore that.
                 _triggerDown = true;
 
                 switch (_m.Mode)
@@ -56,29 +68,29 @@ namespace AutoClicker
                     case PlaybackMode.PlayOnce:
                     case PlaybackMode.PlayMultipleTimes:
                     case PlaybackMode.WhileHeld:
-                        if (_thread == null) { _pendingRuns = 1; StartLocked(); }
+                        if (!_active) { _pendingRuns = 1; StartLocked(); }
                         break;
                     case PlaybackMode.Toggle:
-                        if (_thread != null) StopLocked();
+                        if (_active) StopLocked();
                         else { _pendingRuns = 1; StartLocked(); }
                         break;
                     case PlaybackMode.Queue:
                         _pendingRuns++;
-                        if (_thread == null) StartLocked();
+                        if (!_active) StartLocked();
                         break;
                 }
             }
         }
 
         /// <summary>
-        /// Starts one playback if nothing is playing. Returns false if it is still busy with the last one,
-        /// so the caller can try again shortly instead of losing the press.
+        /// Starts one playback if nothing is playing. Returns false if it is still busy with the last one
+        /// (or this copy was retired), so the caller can try again shortly instead of losing the press.
         /// </summary>
         public bool TryStartOnce()
         {
             lock (_gate)
             {
-                if (_thread != null) return false;
+                if (_retired || _active) return false;
                 _pendingRuns = 1;
                 StartLocked();
                 return true;
@@ -103,73 +115,105 @@ namespace AutoClicker
             }
         }
 
-        /// <summary>Waits for the playback thread to finish (used by tests and on exit).</summary>
+        /// <summary>Stops for good: used when the macro list is replaced, so a stale copy can never start playing.</summary>
+        public void Retire()
+        {
+            lock (_gate)
+            {
+                _retired = true;
+                _triggerDown = false;
+                StopLocked();
+                _wake.Set(); // let the worker see it and exit
+            }
+        }
+
+        /// <summary>Waits until nothing is playing and the last press has been released (used by tests and on exit).</summary>
         public bool WaitIdle(int timeoutMs)
         {
-            Thread t;
-            lock (_gate) t = _lastThread;
-            return t == null || t.Join(timeoutMs);
+            var sw = Stopwatch.StartNew();
+            lock (_gate)
+            {
+                while (_active || _busy)
+                {
+                    long left = timeoutMs - sw.ElapsedMilliseconds;
+                    if (left <= 0) return false;
+                    Monitor.Wait(_gate, (int)left);
+                }
+                return true;
+            }
         }
 
         private void StartLocked()
         {
-            var cts = new CancellationTokenSource();
-            var prev = _lastThread;
-            var t = new Thread(() => Run(cts, prev))
+            _cts = new CancellationTokenSource();
+            _active = true;
+            if (!_hinted) { _hinted = true; Hint(true); }
+            if (_worker == null || !_worker.IsAlive)
             {
-                IsBackground = true,
-                Priority = ThreadPriority.AboveNormal,
-                Name = "Macro: " + _m.Name,
-            };
-            _cts = cts;
-            _thread = t;
-            _lastThread = t;
-            t.Start();
+                _worker = new Thread(WorkerLoop)
+                {
+                    IsBackground = true,
+                    Priority = ThreadPriority.AboveNormal,
+                    Name = "Macro: " + _m.Name,
+                };
+                _worker.Start();
+            }
+            _wake.Set();
         }
 
         private void StopLocked()
         {
             _pendingRuns = 0;
-            if (_cts != null) _cts.Cancel();
+            if (_cts != null) _cts.Cancel(); // not disposed: the worker may still be waiting on its handle
             _cts = null;
-            _thread = null;
+            SetIdleLocked();
         }
 
-        private void Run(CancellationTokenSource cts, Thread prev)
+        private void SetIdleLocked()
         {
-            // Never let two playbacks of the same macro overlap.
-            if (prev != null) prev.Join();
-            var token = cts.Token;
-            try
+            _active = false;
+            if (_hinted && !_busy) { _hinted = false; Hint(false); }
+            Monitor.PulseAll(_gate);
+        }
+
+        private static void Hint(bool playing)
+        {
+            try { PlayingHint?.Invoke(playing); } catch { }
+        }
+
+        private void WorkerLoop()
+        {
+            while (true)
             {
+                _wake.WaitOne();
                 while (true)
                 {
+                    CancellationToken token;
                     lock (_gate)
                     {
-                        if (token.IsCancellationRequested || _pendingRuns <= 0)
+                        if (_cts == null || _pendingRuns <= 0)
                         {
                             // Checked and cleared under one lock, so a Queue press can't slip in between.
-                            ClearIfCurrentLocked(cts);
-                            return;
+                            if (_cts != null) { _cts = null; SetIdleLocked(); }
+                            if (_retired) { if (_hinted) { _hinted = false; Hint(false); } Monitor.PulseAll(_gate); return; }
+                            break;
                         }
                         _pendingRuns--;
+                        token = _cts.Token;
+                        _busy = true;
                     }
-                    PlayOneRun(token);
+                    try { PlayOneRun(token); }
+                    finally
+                    {
+                        lock (_gate)
+                        {
+                            _busy = false;
+                            if (!_active && _hinted) { _hinted = false; Hint(false); }
+                            Monitor.PulseAll(_gate);
+                        }
+                    }
                 }
             }
-            finally
-            {
-                lock (_gate) ClearIfCurrentLocked(cts);
-                cts.Dispose();
-            }
-        }
-
-        private void ClearIfCurrentLocked(CancellationTokenSource cts)
-        {
-            if (_cts != cts) return;
-            _cts = null;
-            _thread = null;
-            _pendingRuns = 0;
         }
 
         private void PlayOneRun(CancellationToken token)
@@ -260,19 +304,41 @@ namespace AutoClicker
             }
         }
 
-        /// <summary>Replaces all macros. Anything playing is stopped first.</summary>
+        /// <summary>
+        /// Replaces the macro list. A macro whose playback settings didn't change keeps its runner, so it keeps
+        /// playing through unrelated edits. Every other old runner is retired: stopped, and unable to start
+        /// again even if another thread still holds it.
+        /// </summary>
         public void SetMacros(IEnumerable<Macro> macros)
         {
-            StopAll();
+            var old = new List<MacroRunner>(_runners);
             var list = new List<MacroRunner>();
             foreach (var m in macros)
             {
                 var copy = m.Clone();
                 copy.Normalize();
-                list.Add(new MacroRunner(copy, _out, () => InTargetApp(copy)));
+                string key = copy.PlaybackKey();
+                int reuse = old.FindIndex(r => r.Macro.Id == copy.Id && r.Macro.PlaybackKey() == key && !r.IsRetired);
+                if (reuse >= 0)
+                {
+                    var keep = old[reuse];
+                    old.RemoveAt(reuse);
+                    keep.Macro.Name = copy.Name; // the name isn't part of playback
+                    list.Add(keep);
+                }
+                else list.Add(new MacroRunner(copy, _out, () => InTargetApp(copy)));
             }
             _runners = list.ToArray();
+            lock (_retiredGate)
+            {
+                // Retired runners may still be finishing a press; keep them until idle so exit can wait for them.
+                _retiredRunners.RemoveAll(r => !r.IsPlaying && r.WaitIdle(0));
+                foreach (var r in old) { r.Retire(); _retiredRunners.Add(r); }
+            }
         }
+
+        private readonly object _retiredGate = new object();
+        private readonly List<MacroRunner> _retiredRunners = new List<MacroRunner>();
 
         /// <summary>The current macros, in the same order as the list they were set from.</summary>
         public MacroRunner[] Runners => _runners;
@@ -309,9 +375,13 @@ namespace AutoClicker
             foreach (var r in _runners) r.Stop();
         }
 
+        /// <summary>Waits for every runner, including just-replaced ones still releasing a key.</summary>
         public void WaitAllIdle(int timeoutMs)
         {
             foreach (var r in _runners) r.WaitIdle(timeoutMs);
+            MacroRunner[] retired;
+            lock (_retiredGate) retired = _retiredRunners.ToArray();
+            foreach (var r in retired) r.WaitIdle(timeoutMs);
         }
 
         public int PlayingCount

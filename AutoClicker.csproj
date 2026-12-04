@@ -21,6 +21,7 @@
     <GenerateAppConfig>false</GenerateAppConfig>
     <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="src\**\*.cs" />

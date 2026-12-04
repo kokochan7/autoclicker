@@ -14,7 +14,14 @@ namespace AutoClicker
         private readonly AppSettings _settings;
         private readonly string _settingsPath;
         private readonly MacroEngine _engine;
-        private readonly InputHook _hook;
+        private InputHook _hook;
+        private readonly InputSender _sender = new InputSender();
+        private long _lastHookRestartMs = -100000;
+        private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
+        private CheckBox _tolerant, _anySize, _fast;
+        private bool _blockTipShown;
+        private Label _optionsLabel;
+        private FlowLayoutPanel _optionsRow;
         private readonly ScreenWatcher _watcher;
 
         // Header and list
@@ -80,7 +87,7 @@ namespace AutoClicker
         {
             _settings = settings;
             _settingsPath = settingsPath;
-            _engine = new MacroEngine(new InputSender(), ForegroundApp.Current);
+            _engine = new MacroEngine(_sender, ForegroundApp.Current);
             _engine.On = settings.MacrosOn;
             _engine.SetMacros(settings.Macros);
             _watcher = new ScreenWatcher(_engine);
@@ -91,7 +98,9 @@ namespace AutoClicker
             UpdateMaster();
 
             _saveTimer.Tick += (s, e) => { _saveTimer.Stop(); ApplyAndSave(); };
-            _statusTimer.Tick += (s, e) => { UpdateStatus(); UpdateImageStatus(); _watcher.CheckHealth(); };
+            _statusTimer.Tick += (s, e) => { UpdateStatus(); UpdateImageStatus(); _watcher.CheckHealth(); CheckHook(); };
+            // Typed numbers count straight away, not only when the box loses focus.
+            foreach (var n in new[] { _repeat, _delay, _hold, _match, _scan, _repress }) n.KeyUp += (s, e) => Changed();
             _statusTimer.Start();
 
             _hook = new InputHook(OnInput);
@@ -101,6 +110,8 @@ namespace AutoClicker
             Move += (s, e) => TrackOwnWindow();
             Resize += (s, e) => TrackOwnWindow();
             VisibleChanged += (s, e) => TrackOwnWindow();
+            Activated += (s, e) => TrackOwnWindow();
+            Deactivate += (s, e) => TrackOwnWindow();
 
             _startHidden = startHidden;
         }
@@ -205,7 +216,7 @@ namespace AutoClicker
             listButtons.Height = _newButton.Height + S(12);
             left.Width = Math.Max(left.Width, _newButton.Width + _duplicateButton.Width + _deleteButton.Width + S(20 + 12 + 18));
             _newButton.Click += (s, e) => AddMacro(NewDefaultMacro());
-            _duplicateButton.Click += (s, e) => { var m = Selected; if (m != null) { var c = m.Clone(); c.Name = m.Name + " (copy)"; AddMacro(c); } };
+            _duplicateButton.Click += (s, e) => { var m = Selected; if (m != null) { var c = m.Clone(); c.Id = Guid.NewGuid().ToString("N"); c.Name = m.Name + " (copy)"; AddMacro(c); } };
             _deleteButton.Click += (s, e) => DeleteSelected();
             listButtons.Controls.AddRange(new Control[] { _newButton, _duplicateButton, _deleteButton });
             var listSpacer = new Panel { Dock = DockStyle.Top, Height = S(6) };
@@ -440,6 +451,14 @@ namespace AutoClicker
             _repress.ValueChanged += (s, e) => Changed();
             _repressLabel = AddRow(grid, "Press again if still there (ms)", _repress);
 
+            _tolerant = Theme.MakeCheck("Ignore brightness changes (flashes, darker scenes)");
+            _anySize = Theme.MakeCheck("Also find it 10–20% bigger or smaller");
+            _fast = Theme.MakeCheck("Fast DirectX capture (experimental)");
+            foreach (var c in new[] { _tolerant, _anySize, _fast }) c.CheckedChanged += (s, e) => Changed();
+            _optionsRow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty, BackColor = Theme.Panel };
+            _optionsRow.Controls.AddRange(new Control[] { _tolerant, _anySize, _fast });
+            _optionsLabel = AddRow(grid, "Matching", _optionsRow);
+
             _areaText = new Label { AutoSize = true, Font = Theme.Body, ForeColor = Theme.Text, Margin = new Padding(0, S(6), S(6), S(2)) };
             _pickAreaButton = Theme.MakeButton("Pick area");
             _pickAreaButton.FitWidth("Pick area");
@@ -564,6 +583,7 @@ namespace AutoClicker
             var answer = MessageBox.Show(this, "Delete \"" + m.Name + "\"?", AppInfo.Name, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (answer != DialogResult.Yes) return;
             _settings.Macros.RemoveAt(i);
+            DeleteUnusedImage(m.ImagePath); // only if no other macro uses the same picture
             LoadList(i);
             ScheduleSave();
         }
@@ -593,6 +613,9 @@ namespace AutoClicker
                 _match.Value = m.MatchPercent;
                 _scan.Value = m.ScanMs;
                 _repress.Value = m.RepressMs;
+                _tolerant.Checked = m.Tolerant;
+                _anySize.Checked = m.AnySize;
+                _fast.Checked = m.FastCapture;
             }
             finally { _loading = false; }
             if (_pickAppTimer.Enabled) EndPickApp(null);
@@ -626,6 +649,9 @@ namespace AutoClicker
             m.MatchPercent = (int)_match.Value;
             m.ScanMs = (int)_scan.Value;
             m.RepressMs = (int)_repress.Value;
+            m.Tolerant = _tolerant.Checked;
+            m.AnySize = _anySize.Checked;
+            m.FastCapture = _fast.Checked;
             m.RepeatCount = (int)_repeat.Value;
             m.DelayMs = (int)_delay.Value;
             m.HoldMs = (int)_hold.Value;
@@ -653,6 +679,7 @@ namespace AutoClicker
             SetRowVisible(_liveLabel, _liveRow, image);
             bool once = m.Mode == PlaybackMode.PlayOnce || m.Mode == PlaybackMode.PlayMultipleTimes;
             SetRowVisible(_repressLabel, _repress, image && once);
+            SetRowVisible(_optionsLabel, _optionsRow, image);
             _block.Visible = !image;
             _outputLabel.Text = image && m.Mode == PlaybackMode.PlayOnce ? "Key to press" : "Key to repeat";
             _areaText.Text = m.HasArea ? "Area " + m.AreaWidth + " × " + m.AreaHeight + " at (" + m.AreaX + ", " + m.AreaY + ")" : "Whole screen (all monitors)";
@@ -727,7 +754,7 @@ namespace AutoClicker
         {
             var m = Selected;
             if (m == null || m.Source != TriggerSource.Image) return;
-            string s = _watcher.StatusFor(_list.SelectedIndex);
+            string s = _watcher.StatusFor(m.Id);
             if (s == null) s = _engine.On ? "Starting..." : "Not watching: macros are off.";
             if (_imageStatus.Text != s) _imageStatus.Text = s;
             _imageStatus.ForeColor = s.StartsWith("Seen") ? Theme.Good : (s.StartsWith("Watching") ? Theme.Text : Theme.Dim);
@@ -746,7 +773,10 @@ namespace AutoClicker
         private void TrackOwnWindow()
         {
             if (_watcher == null) return;
-            _watcher.OwnWindow = Visible && WindowState != FormWindowState.Minimized ? Bounds : Rectangle.Empty;
+            // Only while this window is the active one: if it sits behind the game it isn't on screen, and
+            // blanking its area would hide icons there.
+            bool showing = Visible && WindowState != FormWindowState.Minimized && ActiveForm == this;
+            _watcher.OwnWindow = showing ? Bounds : Rectangle.Empty;
         }
 
         private string ImagesFolder => Path.Combine(Path.GetDirectoryName(_settingsPath), "images");
@@ -942,9 +972,41 @@ namespace AutoClicker
             UpdateStatus();
         }
 
+        /// <summary>
+        /// Windows silently removes a keyboard hook it thinks is too slow. If input reached Windows but not our
+        /// hook, put the hook back (at most every 5 seconds).
+        /// </summary>
+        private void CheckHook()
+        {
+            if (_hook == null || !_hook.LooksDead() || _clock.ElapsedMilliseconds - _lastHookRestartMs < 5000) return;
+            _lastHookRestartMs = _clock.ElapsedMilliseconds;
+            ImageLog.Write("Keyboard/mouse hook stopped getting input (Windows removed it). Reinstalling it.");
+            try
+            {
+                _hook.Dispose();
+                _hook = new InputHook(OnInput);
+                _hook.Start();
+            }
+            catch (Exception ex) { _saveError = "Keyboard hook failed: " + ex.Message; }
+        }
+
         private void UpdateStatus()
         {
             if (_saveError != null) { _status.Text = _saveError; _status.ForeColor = Theme.Warn; return; }
+            string blocked = ForegroundApp.RecentlyBlocked(10 * 60 * 1000);
+            if (blocked != null)
+            {
+                if (!_blockTipShown)
+                {
+                    _blockTipShown = true;
+                    ImageLog.Write("Windows blocked key presses in " + blocked + " because it runs as administrator.");
+                    _tray.ShowBalloonTip(5000, "Key presses blocked in " + blocked,
+                        blocked + " runs as administrator, so Windows ignores Curad's key presses. Right-click Curad and choose Run as administrator.", ToolTipIcon.Warning);
+                }
+                _status.Text = blocked + " runs as administrator, so Windows blocked Curad's key presses. Right-click Curad > Run as administrator.";
+                _status.ForeColor = Theme.Warn;
+                return;
+            }
             int playing = _engine.PlayingCount;
             string s = _engine.On ? "Macros are on" : "Macros are off: trigger keys work normally";
             if (playing > 0) s += "   ·   " + playing + " playing";
@@ -988,6 +1050,7 @@ namespace AutoClicker
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            Changed(); // keep a number that was typed but not confirmed yet
             _saveTimer.Stop();
             _statusTimer.Stop();
             _pickAppTimer.Stop();
@@ -995,6 +1058,7 @@ namespace AutoClicker
             _watcher.Dispose();
             _engine.StopAll();
             _engine.WaitAllIdle(1000);
+            _sender.ReleaseAll(); // a long "hold" may still be down: never leave a key stuck
             ApplyAndSaveQuietly();
             _tray.Visible = false;
             _tray.Dispose();

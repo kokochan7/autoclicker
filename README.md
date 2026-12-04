@@ -56,15 +56,16 @@ Now each time the icon appears, the key is pressed once. It won't press again wh
 | Check screen every (ms) | How often to look. 200 ms is quick enough for most things; smaller is faster but uses more CPU. |
 | Where to look | **Pick area** limits the search to part of the screen, which is faster and avoids false matches. **Whole screen** searches every monitor. |
 | Press again if still there (ms) | If the icon is still showing this long after a press, press again. Use it when the game sometimes misses a press (for example 1500). 0 means only once per appearance. |
+| Matching | **Ignore brightness changes** still matches when the game flashes or the scene gets darker. **Also find it 10–20% bigger or smaller** helps if the game's UI scale changes (uses more CPU while the icon hasn't been found yet). **Fast DirectX capture** reads the screen with Windows' desktop duplication: cheaper on big screens and works with more fullscreen games. It's experimental and falls back to normal capture by itself if it can't be used. |
 | Live | Shows the best match it currently sees, how long the icon has been up and when the last press was. **Open log** shows a history. |
 
-The screen is only watched while macros are on, and Curad's own window is ignored, so its preview never counts. If the game uses exclusive fullscreen and nothing is ever found, switch it to borderless or windowed mode. Pictures are kept in `%APPDATA%\Curad\images`.
+The screen is only watched while macros are on. Curad's own window is ignored while it's the active window, so its preview never counts. Once the icon has been found, Curad checks that spot first on every check and searches the whole area every 0.6 seconds or so, which keeps CPU use very low. If the game uses exclusive fullscreen and nothing is ever found, switch it to borderless or windowed mode. Pictures are kept in `%APPDATA%\Curad\images`.
 
 Everything the watcher does is written to `%APPDATA%\Curad\image-log.txt` (kept under 1 MB): each appearance and press, errors, and once a minute the lowest, average and highest match it saw. If a press is ever missed, the log shows whether the icon wasn't recognised (match below the setting), was recognised but the game ignored the press, or the screen couldn't be read.
 
 ## Good to know
 
-- If the game runs as administrator, Windows won't let a normal app send it keys. Right-click `Curad.exe` and choose **Run as administrator**.
+- If the game runs as administrator, Windows won't let a normal app send it keys. Curad notices this and shows a warning. Right-click `Curad.exe` and choose **Run as administrator**.
 - Some online games don't allow macro tools. Check the game's rules before using it there.
 - Settings live in `%APPDATA%\Curad\settings.ini`. Macros saved by earlier versions are brought over automatically.
 - Start it hidden in the tray with `Curad.exe --tray`.
