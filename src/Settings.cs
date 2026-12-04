@@ -87,6 +87,7 @@ namespace AutoClicker
                 sb.AppendLine("mode=" + m.Mode);
                 sb.AppendLine("repeat_count=" + m.RepeatCount.ToString(CultureInfo.InvariantCulture));
                 sb.AppendLine("block_trigger=" + (m.BlockTrigger ? "true" : "false"));
+                sb.AppendLine("app=" + Escape(m.AppName));
                 sb.AppendLine("source=" + m.Source);
                 sb.AppendLine("image=" + Escape(m.ImagePath));
                 sb.AppendLine("match_percent=" + m.MatchPercent.ToString(CultureInfo.InvariantCulture));
@@ -141,6 +142,7 @@ namespace AutoClicker
                             if (Enum.TryParse(val, true, out src) && Enum.IsDefined(typeof(TriggerSource), src)) cur.Source = src;
                             break;
                         case "image": cur.ImagePath = Unescape(val); break;
+                        case "app": cur.AppName = Unescape(val); break;
                         case "match_percent": cur.MatchPercent = ParseInt(val, 90); break;
                         case "scan_ms": cur.ScanMs = ParseInt(val, 200); break;
                         case "area":

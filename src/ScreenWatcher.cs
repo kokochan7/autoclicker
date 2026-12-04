@@ -128,6 +128,14 @@ namespace AutoClicker
                 Entry e;
                 if (!_entries.TryGetValue(r, out e)) { e = new Entry(); _entries[r] = e; }
 
+                // Limited to one app: don't spend time looking while another app is in front.
+                if (!_engine.InTargetApp(m))
+                {
+                    status[i] = "Waiting for " + m.AppName + " to be the active window.";
+                    nextDue = Math.Min(nextDue, now + 250);
+                    continue;
+                }
+
                 string previous = StatusFor(i);
                 if (now < e.DueMs)
                 {
