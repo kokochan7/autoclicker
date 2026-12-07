@@ -77,10 +77,102 @@ namespace AutoClicker
         /// <summary>Image trigger: how often the screen is checked, in ms.</summary>
         public int ScanMs = 200;
 
-        /// <summary>Image trigger: part of the screen to search, in screen pixels. Width 0 means every screen.</summary>
+        /// <summary>
+        /// Image trigger: part of the screen to search, in pixels. Width 0 means every screen.
+        /// When <see cref="AreaRelative"/> is true, (AreaX, AreaY) is relative to the target app window's
+        /// client top-left corner and scales proportionally if the window size differs from AreaRefWidth/Height.
+        /// </summary>
         public int AreaX, AreaY, AreaWidth, AreaHeight;
+        public bool AreaRelative;
+        public int AreaRefWidth, AreaRefHeight;
 
         public bool HasArea => AreaWidth > 0 && AreaHeight > 0;
+
+        /// <summary>
+        /// Stores a user-picked screen rectangle. When the profile targets an app and the picked box's center
+        /// lies inside that app's window, saves the box relative to the window so it follows window moves/resizes.
+        /// </summary>
+        public void SetAreaFromScreen(int boxX, int boxY, int boxW, int boxH, bool hasWindow, int winX, int winY, int winW, int winH)
+        {
+            if (boxW <= 0 || boxH <= 0)
+            {
+                AreaX = AreaY = AreaWidth = AreaHeight = AreaRefWidth = AreaRefHeight = 0;
+                AreaRelative = false;
+                return;
+            }
+            int cx = boxX + boxW / 2, cy = boxY + boxH / 2;
+            if (hasWindow && winW > 0 && winH > 0 &&
+                cx >= winX && cx < winX + winW && cy >= winY && cy < winY + winH)
+            {
+                AreaRelative = true;
+                AreaX = boxX - winX;
+                AreaY = boxY - winY;
+                AreaWidth = boxW;
+                AreaHeight = boxH;
+                AreaRefWidth = winW;
+                AreaRefHeight = winH;
+            }
+            else
+            {
+                AreaRelative = false;
+                AreaX = boxX;
+                AreaY = boxY;
+                AreaWidth = boxW;
+                AreaHeight = boxH;
+                AreaRefWidth = AreaRefHeight = 0;
+            }
+        }
+
+        /// <summary>
+        /// Resolves the search area into screen pixels clamped to the virtual screen.
+        /// When <see cref="AreaRelative"/> is true, translates (and proportionally scales if resized) relative
+        /// to the target app window; if no window bounds are available, falls back to the full screen.
+        /// </summary>
+        public void ResolveArea(
+            int screenX, int screenY, int screenW, int screenH,
+            bool hasWindow, int winX, int winY, int winW, int winH,
+            out int x, out int y, out int w, out int h)
+        {
+            if (!HasArea) { x = screenX; y = screenY; w = screenW; h = screenH; return; }
+
+            int rx, ry, rw, rh;
+            if (AreaRelative)
+            {
+                if (!hasWindow || winW <= 0 || winH <= 0)
+                {
+                    x = screenX; y = screenY; w = screenW; h = screenH;
+                    return;
+                }
+                if (AreaRefWidth > 0 && AreaRefHeight > 0 && (winW != AreaRefWidth || winH != AreaRefHeight))
+                {
+                    rx = winX + (int)Math.Round((double)AreaX * winW / AreaRefWidth);
+                    ry = winY + (int)Math.Round((double)AreaY * winH / AreaRefHeight);
+                    rw = Math.Max(1, (int)Math.Round((double)AreaWidth * winW / AreaRefWidth));
+                    rh = Math.Max(1, (int)Math.Round((double)AreaHeight * winH / AreaRefHeight));
+                }
+                else
+                {
+                    rx = winX + AreaX;
+                    ry = winY + AreaY;
+                    rw = AreaWidth;
+                    rh = AreaHeight;
+                }
+            }
+            else
+            {
+                rx = AreaX;
+                ry = AreaY;
+                rw = AreaWidth;
+                rh = AreaHeight;
+            }
+
+            int x0 = Math.Max(screenX, rx);
+            int y0 = Math.Max(screenY, ry);
+            int x1 = Math.Min(screenX + screenW, rx + rw);
+            int y1 = Math.Min(screenY + screenH, ry + rh);
+            if (x1 > x0 && y1 > y0) { x = x0; y = y0; w = x1 - x0; h = y1 - y0; }
+            else { x = screenX; y = screenY; w = screenW; h = screenH; }
+        }
 
         /// <summary>
         /// Image trigger: if the icon is still showing this long after a press, press again (0 = never).
@@ -154,7 +246,8 @@ namespace AutoClicker
         public string PlaybackKey() => string.Join("|", new object[]
         {
             Enabled, TriggerKey, OutputKey, DelayMs, HoldMs, Mode, RepeatCount, BlockTrigger, Source, ImagePath,
-            MatchPercent, ScanMs, AreaX, AreaY, AreaWidth, AreaHeight, AppName, ProfileId, RepressMs, Tolerant, AnySize, FastCapture,
+            MatchPercent, ScanMs, AreaX, AreaY, AreaWidth, AreaHeight, AreaRelative, AreaRefWidth, AreaRefHeight,
+            AppName, ProfileId, RepressMs, Tolerant, AnySize, FastCapture,
         });
 
         /// <summary>Clamps every number into a safe range.</summary>
@@ -171,7 +264,12 @@ namespace AutoClicker
             MatchPercent = Clamp(MatchPercent, MinMatchPercent, MaxMatchPercent);
             ScanMs = Clamp(ScanMs, MinScanMs, MaxScanMs);
             RepressMs = RepressMs <= 0 ? 0 : Clamp(RepressMs, 100, MaxRepressMs);
-            if (AreaWidth <= 0 || AreaHeight <= 0) AreaX = AreaY = AreaWidth = AreaHeight = 0;
+            if (AreaWidth <= 0 || AreaHeight <= 0)
+            {
+                AreaX = AreaY = AreaWidth = AreaHeight = AreaRefWidth = AreaRefHeight = 0;
+                AreaRelative = false;
+            }
+            if (!AreaRelative || AreaRefWidth <= 0 || AreaRefHeight <= 0) AreaRefWidth = AreaRefHeight = 0;
             // Left mouse is never a trigger: it would make the app's own window unclickable.
             if (TriggerKey == KeyNames.VK_LBUTTON) TriggerKey = 0;
         }

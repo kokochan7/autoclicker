@@ -162,6 +162,12 @@ namespace AutoClicker
             sb.AppendLine("any_size=" + (m.AnySize ? "true" : "false"));
             sb.AppendLine("fast_capture=" + (m.FastCapture ? "true" : "false"));
             sb.AppendLine("area=" + string.Join(",", new[] { m.AreaX, m.AreaY, m.AreaWidth, m.AreaHeight }.Select(v => v.ToString(CultureInfo.InvariantCulture))));
+            if (m.AreaRelative)
+            {
+                sb.AppendLine("area_relative=true");
+                if (m.AreaRefWidth > 0 && m.AreaRefHeight > 0)
+                    sb.AppendLine("area_ref=" + m.AreaRefWidth.ToString(CultureInfo.InvariantCulture) + "," + m.AreaRefHeight.ToString(CultureInfo.InvariantCulture));
+            }
         }
 
         public static AppSettings Parse(string text)
@@ -262,6 +268,15 @@ namespace AutoClicker
                                 cur.AreaY = ParseInt(parts[1].Trim(), 0);
                                 cur.AreaWidth = ParseInt(parts[2].Trim(), 0);
                                 cur.AreaHeight = ParseInt(parts[3].Trim(), 0);
+                            }
+                            break;
+                        case "area_relative": cur.AreaRelative = ParseBool(val, false); break;
+                        case "area_ref":
+                            var rparts = val.Split(',');
+                            if (rparts.Length == 2)
+                            {
+                                cur.AreaRefWidth = ParseInt(rparts[0].Trim(), 0);
+                                cur.AreaRefHeight = ParseInt(rparts[1].Trim(), 0);
                             }
                             break;
                         case "mode":

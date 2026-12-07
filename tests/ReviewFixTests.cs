@@ -305,4 +305,51 @@ public class MatcherOptionTests
         Assert.InRange(r.Y, 179, 181);
         Assert.Equal(55, r.Width);
     }
+
+    [Fact]
+    public void WindowRelativeArea_FollowsMovedAndResizedWindow_AndRoundTripsSettings()
+    {
+        var m = new Macro { Name = "icon", Source = TriggerSource.Image, ImagePath = "x.png", OutputKey = 0x45 };
+        // Pick box (1000, 800, 200, 120) inside a 4K game window on primary monitor (0, 0, 3840, 2160).
+        m.SetAreaFromScreen(1000, 800, 200, 120, true, 0, 0, 3840, 2160);
+        Assert.True(m.AreaRelative);
+        Assert.Equal(1000, m.AreaX);
+        Assert.Equal(800, m.AreaY);
+        Assert.Equal(3840, m.AreaRefWidth);
+        Assert.Equal(2160, m.AreaRefHeight);
+
+        // Move game window to a left monitor at (-3840, 0) with same 4K size -> exact offset translation.
+        int x, y, w, h;
+        m.ResolveArea(-3840, 0, 7680, 2160, true, -3840, 0, 3840, 2160, out x, out y, out w, out h);
+        Assert.Equal(-2840, x);
+        Assert.Equal(800, y);
+        Assert.Equal(200, w);
+        Assert.Equal(120, h);
+
+        // Resize game window to 1080p at (100, 50) -> proportional scaling.
+        m.ResolveArea(0, 0, 3840, 2160, true, 100, 50, 1920, 1080, out x, out y, out w, out h);
+        Assert.Equal(600, x);
+        Assert.Equal(450, y);
+        Assert.Equal(100, w);
+        Assert.Equal(60, h);
+
+        // No target window available -> falls back to full virtual screen.
+        m.ResolveArea(0, 0, 3840, 2160, false, 0, 0, 0, 0, out x, out y, out w, out h);
+        Assert.Equal(0, x); Assert.Equal(0, y); Assert.Equal(3840, w); Assert.Equal(2160, h);
+
+        // Settings serialization round-trip preserves relative flag and reference size.
+        var s = new AppSettings();
+        s.AddMacro(m);
+        var back = AppSettings.Parse(s.Serialize()).AllMacros[0];
+        Assert.True(back.AreaRelative);
+        Assert.Equal(1000, back.AreaX);
+        Assert.Equal(800, back.AreaY);
+        Assert.Equal(3840, back.AreaRefWidth);
+        Assert.Equal(2160, back.AreaRefHeight);
+
+        // Picking outside the target window stays fixed screen coordinates.
+        m.SetAreaFromScreen(2500, 100, 200, 120, true, 0, 0, 1920, 1080);
+        Assert.False(m.AreaRelative);
+        Assert.Equal(0, m.AreaRefWidth);
+    }
 }

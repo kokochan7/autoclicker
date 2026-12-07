@@ -195,7 +195,9 @@ namespace AutoClicker
                         string.Equals(prev.m.ImagePath, r.Macro.ImagePath, StringComparison.OrdinalIgnoreCase))
                     {
                         if (prev.m.AreaX != r.Macro.AreaX || prev.m.AreaY != r.Macro.AreaY ||
-                            prev.m.AreaWidth != r.Macro.AreaWidth || prev.m.AreaHeight != r.Macro.AreaHeight)
+                            prev.m.AreaWidth != r.Macro.AreaWidth || prev.m.AreaHeight != r.Macro.AreaHeight ||
+                            prev.m.AreaRelative != r.Macro.AreaRelative ||
+                            prev.m.AreaRefWidth != r.Macro.AreaRefWidth || prev.m.AreaRefHeight != r.Macro.AreaRefHeight)
                             prev.e.LastHit = Rectangle.Empty;
                         prev.e.DueMs = 0;
                         carried[r] = prev.e;
@@ -446,8 +448,11 @@ namespace AutoClicker
         {
             var all = SystemInformation.VirtualScreen;
             if (!m.HasArea) return all;
-            var r = Rectangle.Intersect(all, new Rectangle(m.AreaX, m.AreaY, m.AreaWidth, m.AreaHeight));
-            return r.Width > 0 && r.Height > 0 ? r : all;
+            Rectangle win = Rectangle.Empty;
+            bool hasWin = m.AreaRelative && m.HasApp && ForegroundApp.TryGetCurrentWindowBounds(out win);
+            int x, y, w, h;
+            m.ResolveArea(all.X, all.Y, all.Width, all.Height, hasWin, win.X, win.Y, win.Width, win.Height, out x, out y, out w, out h);
+            return new Rectangle(x, y, w, h);
         }
 
         private CachedTemplate GetTemplates(string path, bool anySize, long now)

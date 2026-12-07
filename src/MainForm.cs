@@ -551,7 +551,7 @@ namespace AutoClicker
             _pickAreaButton.Click += (s, e) => PickArea();
             _clearAreaButton = Theme.MakeButton("Reset", ButtonStyle.Ghost);
             _clearAreaButton.FitWidth("Reset");
-            _clearAreaButton.Click += (s, e) => { var m = Selected; if (m == null) return; m.AreaX = m.AreaY = m.AreaWidth = m.AreaHeight = 0; AfterImageEdit(); };
+            _clearAreaButton.Click += (s, e) => { var m = Selected; if (m == null) return; m.SetAreaFromScreen(0, 0, 0, 0, false, 0, 0, 0, 0); AfterImageEdit(); };
             _areaRow = InlineRow(_areaText, _pickAreaButton, _clearAreaButton);
             _areaLabel = AddRow(grid, "Area", _areaRow);
 
@@ -927,7 +927,9 @@ namespace AutoClicker
             bool once = m.Mode == PlaybackMode.PlayOnce || m.Mode == PlaybackMode.PlayMultipleTimes;
             SetRowVisible(_repressLabel, _repress, image && once);
             _outputLabel.Text = m.Mode == PlaybackMode.PlayOnce ? "Output key" : "Repeat key";
-            _areaText.Text = m.HasArea ? m.AreaWidth + " × " + m.AreaHeight + " @ (" + m.AreaX + ", " + m.AreaY + ")" : "Whole screen";
+            _areaText.Text = !m.HasArea ? "Whole screen"
+                : m.AreaRelative ? m.AreaWidth + " × " + m.AreaHeight + " (follows window)"
+                : m.AreaWidth + " × " + m.AreaHeight + " @ (" + m.AreaX + ", " + m.AreaY + ")";
             _clearAreaButton.Enabled = m.HasArea;
             if (image) UpdateImageStatus();
 
@@ -1091,7 +1093,9 @@ namespace AutoClicker
                 Bitmap unused;
                 var r = ScreenPicker.Pick(this, "Drag over search area", false, out unused);
                 if (r.IsEmpty) return;
-                m.AreaX = r.X; m.AreaY = r.Y; m.AreaWidth = r.Width; m.AreaHeight = r.Height;
+                Rectangle win = Rectangle.Empty;
+                bool hasWin = m.HasApp && ForegroundApp.TryFindAppWindowBounds(m.AppName, r, out win);
+                m.SetAreaFromScreen(r.X, r.Y, r.Width, r.Height, hasWin, win.X, win.Y, win.Width, win.Height);
                 AfterImageEdit();
             }
             finally { _watcher.Paused = false; _watcher.Wake(); }

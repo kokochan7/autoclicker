@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -284,6 +285,56 @@ namespace AutoClicker
             return list;
         }
 
+        /// <summary>Client area of the active foreground window in screen pixels, for window-relative search areas.</summary>
+        public static bool TryGetCurrentWindowBounds(out Rectangle bounds)
+        {
+            IntPtr hwnd = GetForegroundWindow();
+            return TryGetClientBounds(hwnd, out bounds);
+        }
+
+        /// <summary>
+        /// Client area of the frontmost visible window belonging to <paramref name="appName"/>.
+        /// Prefers a window containing the center of <paramref name="pickedBox"/> when an app has several windows.
+        /// </summary>
+        public static bool TryFindAppWindowBounds(string appName, Rectangle pickedBox, out Rectangle bounds)
+        {
+            bounds = Rectangle.Empty;
+            if (string.IsNullOrEmpty(appName)) return false;
+            Rectangle firstMatch = Rectangle.Empty;
+            Rectangle hitMatch = Rectangle.Empty;
+            var center = new Point(pickedBox.X + pickedBox.Width / 2, pickedBox.Y + pickedBox.Height / 2);
+
+            EnumWindows((hwnd, l) =>
+            {
+                if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return true;
+                uint pid;
+                GetWindowThreadProcessId(hwnd, out pid);
+                if (pid == 0) return true;
+                string name = NameOf(pid);
+                if (!Macro.SameApp(name, appName)) return true;
+                Rectangle rect;
+                if (!TryGetClientBounds(hwnd, out rect)) return true;
+                if (firstMatch.IsEmpty) firstMatch = rect;
+                if (rect.Contains(center)) { hitMatch = rect; return false; }
+                return true;
+            }, IntPtr.Zero);
+
+            bounds = !hitMatch.IsEmpty ? hitMatch : firstMatch;
+            return !bounds.IsEmpty;
+        }
+
+        private static bool TryGetClientBounds(IntPtr hwnd, out Rectangle bounds)
+        {
+            bounds = Rectangle.Empty;
+            if (hwnd == IntPtr.Zero || IsIconic(hwnd)) return false;
+            RECT rc;
+            if (!GetClientRect(hwnd, out rc) || rc.Right <= 0 || rc.Bottom <= 0) return false;
+            POINT pt = new POINT { x = 0, y = 0 };
+            if (!ClientToScreen(hwnd, ref pt)) return false;
+            bounds = new Rectangle(pt.x, pt.y, rc.Right, rc.Bottom);
+            return true;
+        }
+
         private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
         private const uint TOKEN_QUERY = 0x0008;
         private const int TokenElevation = 20;
@@ -295,6 +346,12 @@ namespace AutoClicker
 
         [StructLayout(LayoutKind.Sequential)]
         private struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public int x; public int y; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT { public int Left, Top, Right, Bottom; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT { public int x, y; }
 
         [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, WinEventProc proc, uint pid, uint thread, uint flags);
         [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool UnhookWinEvent(IntPtr hook);
@@ -315,6 +372,9 @@ namespace AutoClicker
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
         [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
         [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+        [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
         [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hWnd, uint cmd);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextLength(IntPtr hWnd);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int max);
