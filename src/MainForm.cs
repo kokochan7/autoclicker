@@ -22,7 +22,6 @@ namespace AutoClicker
         private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
         private readonly ScreenWatcher _watcher;
         private bool _started;
-        private bool _captureExcluded;
         private Icon _ownIcon;
 
         // Header and list
@@ -123,6 +122,7 @@ namespace AutoClicker
             {
                 bool open = Visible && WindowState != FormWindowState.Minimized;
                 _watcher.WantStatus = open && Selected?.Source == TriggerSource.Image;
+                if (open) TrackOwnWindow();
                 UpdateStatus(open);
                 if (open) UpdateImageStatus();
                 _watcher.CheckHealth();
@@ -147,8 +147,6 @@ namespace AutoClicker
         {
             base.OnHandleCreated(e);
             Theme.ApplyDarkTitleBar(Handle);
-            try { _captureExcluded = Native.SetWindowDisplayAffinity(Handle, Native.WDA_EXCLUDEFROMCAPTURE); }
-            catch { _captureExcluded = false; }
             TrackOwnWindow();
 
             if (!_started)
@@ -964,11 +962,17 @@ namespace AutoClicker
         private void TrackOwnWindow()
         {
             if (_watcher == null) return;
-            // On Windows 10 2004+, WDA_EXCLUDEFROMCAPTURE hides MainForm from all captures automatically
-            // (including when unfocused on a second monitor). Fall back to rectangle blanking only if unsupported.
-            if (_captureExcluded) { _watcher.OwnWindow = Rectangle.Empty; return; }
-            bool showing = Visible && WindowState != FormWindowState.Minimized;
-            _watcher.OwnWindow = showing ? Bounds : Rectangle.Empty;
+            if (!Visible || WindowState == FormWindowState.Minimized) { _watcher.OwnWindow = Rectangle.Empty; return; }
+            if (ActiveForm == this) { _watcher.OwnWindow = Bounds; return; }
+            // When unfocused (e.g. open on a second monitor), only blank the preview box if it is actually uncovered,
+            // so Print Screen works normally and game icons behind Curad are never hidden.
+            if (_preview != null && _preview.Visible && _preview.IsHandleCreated)
+            {
+                var r = _preview.RectangleToScreen(_preview.ClientRectangle);
+                var hit = Native.WindowFromPoint(new Native.POINT { x = r.X + r.Width / 2, y = r.Y + r.Height / 2 });
+                if (hit == _preview.Handle || hit == Handle) { _watcher.OwnWindow = r; return; }
+            }
+            _watcher.OwnWindow = Rectangle.Empty;
         }
 
         private string ImagesFolder => Path.Combine(Path.GetDirectoryName(_settingsPath), "images");

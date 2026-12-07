@@ -170,6 +170,9 @@ namespace AutoClicker
         public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint affinity);
 
         [DllImport("user32.dll")]
+        public static extern IntPtr WindowFromPoint(POINT pt);
+
+        [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
 
