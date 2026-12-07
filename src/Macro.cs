@@ -302,6 +302,8 @@ namespace AutoClicker
     /// </summary>
     public sealed class Profile
     {
+        public const int MaxClickPauseMs = 5000;
+
         public string Name = "Default";
 
         /// <summary>Whether the profile's macros work right now. The master key flips it; it is saved.</summary>
@@ -327,6 +329,12 @@ namespace AutoClicker
         /// <summary>Bar locked in place: clicks go through it to the game.</summary>
         public bool BarLocked;
 
+        /// <summary>
+        /// Brief pulse pause (ms) triggered on each fresh physical Left Click down so in-game interacts/looting
+        /// register cleanly without stopping skills while holding Left Click to move. 0 = off.
+        /// </summary>
+        public int ClickPauseMs;
+
         /// <summary>Identifies the profile for the running session (not saved).</summary>
         public string Id = Guid.NewGuid().ToString("N");
 
@@ -351,6 +359,7 @@ namespace AutoClicker
             if (Name == null) Name = "";
             AppName = Macro.CleanApp(AppName);
             if (ToggleKey == KeyNames.VK_LBUTTON) ToggleKey = 0; // would make the app's own window unclickable
+            ClickPauseMs = ClickPauseMs <= 0 ? 0 : Math.Min(ClickPauseMs, MaxClickPauseMs);
             if (Macros == null) Macros = new List<Macro>();
             foreach (var m in Macros) m.Normalize();
             Sync();

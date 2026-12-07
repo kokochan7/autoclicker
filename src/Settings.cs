@@ -137,6 +137,8 @@ namespace AutoClicker
                 if (p.BarX != int.MinValue)
                     sb.AppendLine("status_bar_pos=" + p.BarX.ToString(CultureInfo.InvariantCulture) + "," + p.BarY.ToString(CultureInfo.InvariantCulture));
                 sb.AppendLine("status_bar_locked=" + (p.BarLocked ? "true" : "false"));
+                if (p.ClickPauseMs > 0)
+                    sb.AppendLine("click_pause_ms=" + p.ClickPauseMs.ToString(CultureInfo.InvariantCulture));
                 foreach (var m in p.Macros) SerializeMacro(sb, m);
             }
             return sb.ToString();
@@ -227,6 +229,7 @@ namespace AutoClicker
                         case "beep": prof.Beep = ParseBool(val, true); break;
                         case "status_bar": prof.ShowBar = ParseBool(val, true); break;
                         case "status_bar_locked": prof.BarLocked = ParseBool(val, false); break;
+                        case "click_pause_ms": prof.ClickPauseMs = ParseInt(val, 0); break;
                         case "status_bar_pos":
                             var xy = val.Split(',');
                             int bx, by;

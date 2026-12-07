@@ -310,15 +310,25 @@ namespace AutoClicker
     {
         public readonly string Id, AppName;
         public readonly int ToggleKey;
+        public readonly int ClickPauseMs;
         public volatile bool On;
+        private long _pauseUntilMs = long.MinValue;
 
-        public ProfileSwitch(string id, string appName, int toggleKey, bool on)
+        public ProfileSwitch(string id, string appName, int toggleKey, bool on, int clickPauseMs = 0)
         {
             Id = id;
             AppName = Macro.CleanApp(appName);
             ToggleKey = toggleKey;
+            ClickPauseMs = clickPauseMs > 0 ? clickPauseMs : 0;
             On = on;
         }
+
+        public void TriggerClickPause(long nowMs)
+        {
+            if (ClickPauseMs > 0) Interlocked.Exchange(ref _pauseUntilMs, nowMs + ClickPauseMs);
+        }
+
+        public bool IsClickPaused(long nowMs) => ClickPauseMs > 0 && nowMs < Interlocked.Read(ref _pauseUntilMs);
     }
 
     /// <summary>Matches trigger keys to macros and decides whether to block the trigger.</summary>
@@ -343,7 +353,7 @@ namespace AutoClicker
                 p.Sync();
                 ProfileSwitch prev;
                 bool on = old.TryGetValue(p.Id, out prev) ? prev.On : p.Enabled;
-                map[p.Id] = new ProfileSwitch(p.Id, p.AppName, p.ToggleKey, on);
+                map[p.Id] = new ProfileSwitch(p.Id, p.AppName, p.ToggleKey, on, p.ClickPauseMs);
                 macros.AddRange(p.Macros);
             }
             _profiles = map;
@@ -357,6 +367,33 @@ namespace AutoClicker
             if (string.IsNullOrEmpty(profileId)) return true;
             ProfileSwitch p;
             return !_profiles.TryGetValue(profileId, out p) || p.On;
+        }
+
+        /// <summary>True during the brief Left Click pulse pause window for this profile.</summary>
+        public bool ProfileClickPaused(string profileId)
+        {
+            if (string.IsNullOrEmpty(profileId)) return false;
+            ProfileSwitch p;
+            return _profiles.TryGetValue(profileId, out p) && p.IsClickPaused(_nowMs());
+        }
+
+        private void PauseProfilesOnClick()
+        {
+            long now = 0;
+            bool nowRead = false;
+            string front = null;
+            bool frontRead = false;
+            foreach (var p in _profiles.Values)
+            {
+                if (p.ClickPauseMs <= 0 || !p.On) continue;
+                if (p.AppName.Length > 0)
+                {
+                    if (!frontRead) { front = _foregroundApp(); frontRead = true; }
+                    if (!Macro.SameApp(front, p.AppName)) continue;
+                }
+                if (!nowRead) { now = _nowMs(); nowRead = true; }
+                p.TriggerClickPause(now);
+            }
         }
 
         /// <summary>Switches a profile on or off. Off stops everything it was playing.</summary>
@@ -405,12 +442,16 @@ namespace AutoClicker
         private readonly HashSet<int> _blockedDown = new HashSet<int>();
 
         private readonly Func<string> _foregroundApp;
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private readonly Func<long> _nowMs;
 
         /// <param name="foregroundApp">Returns the file name (like "game.exe") of the app in front, or null if unknown.</param>
-        public MacroEngine(IKeyOutput output, Func<string> foregroundApp = null)
+        /// <param name="clockMs">Optional monotonic millisecond clock (used by tests).</param>
+        public MacroEngine(IKeyOutput output, Func<string> foregroundApp = null, Func<long> clockMs = null)
         {
             _out = output;
             _foregroundApp = foregroundApp ?? (() => null);
+            _nowMs = clockMs ?? (() => _clock.ElapsedMilliseconds);
         }
 
         /// <summary>True when the macro isn't limited to an app, or its app is the one in front right now.</summary>
@@ -454,7 +495,7 @@ namespace AutoClicker
                     keep.Macro.Name = copy.Name; // the name isn't part of playback
                     list.Add(keep);
                 }
-                else list.Add(new MacroRunner(copy, _out, () => InTargetApp(copy) && ProfileOn(copy.ProfileId)));
+                else list.Add(new MacroRunner(copy, _out, () => InTargetApp(copy) && ProfileOn(copy.ProfileId) && !ProfileClickPaused(copy.ProfileId)));
             }
             _runners = list.ToArray();
             lock (_retiredGate)
@@ -492,7 +533,7 @@ namespace AutoClicker
         /// </summary>
         public bool FireImage(MacroRunner r)
         {
-            if (!CanStart(r.Macro)) return false;
+            if (!CanStart(r.Macro) || ProfileClickPaused(r.Macro.ProfileId)) return false;
             bool started = r.TryStartOnce();
             if (started) PlayingChanged?.Invoke();
             return started;
@@ -545,6 +586,10 @@ namespace AutoClicker
             // Ignore OS keyboard auto-repeat while a key is held down so master keys never flip ON/OFF repeatedly.
             if (!_keysDown.Add(vk)) return _blockedDown.Contains(vk);
             if (!_on) return false;
+
+            // Fresh physical Left Click down: pulse-pause active profiles that configured ClickPauseMs,
+            // while letting the click itself pass straight through to the game.
+            if (vk == KeyNames.VK_LBUTTON) PauseProfilesOnClick();
 
             // A profile's master key is also the trigger of every key macro in it: the press that switches the
             // profile on starts them, and the press that switches it off stops everything. The profile is flipped

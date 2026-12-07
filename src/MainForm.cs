@@ -38,6 +38,7 @@ namespace AutoClicker
         private TableLayoutPanel _profileGrid, _macroGrid;
         private TextBox _profileName;
         private ToggleSwitch _profileOn, _beep, _showBar, _barLocked;
+        private NumericUpDown _clickPause;
         private Label _barLabel;
         private FlowLayoutPanel _barRow;
         private readonly Dictionary<string, StatusBar> _bars = new Dictionary<string, StatusBar>();
@@ -446,6 +447,12 @@ namespace AutoClicker
             _toggleClearButton.FitWidth("Clear");
             _toggleClearButton.Click += (s, e) => { var p = CurrentProfile; if (p == null) return; CancelCapture(); p.ToggleKey = 0; AfterProfileEdit(); };
             AddRow(grid, "Master key", InlineRow(_toggleButton, _toggleClearButton));
+
+            _clickPause = Theme.MakeNumber(0, Profile.MaxClickPauseMs, 78);
+            _clickPause.Increment = 50;
+            _clickPause.ValueChanged += (s, e) => ProfileChanged();
+            _clickPause.KeyUp += (s, e) => ProfileChanged(fromTyping: true);
+            AddRow(grid, "Click pause", InlineRow(_clickPause, MiniLabel("ms (0 = off)")));
 
             _beep = Theme.MakeToggle("Beep");
             _showBar = Theme.MakeToggle("Overlay");
@@ -1208,6 +1215,7 @@ namespace AutoClicker
                 _beep.Checked = p.Beep;
                 _showBar.Checked = p.ShowBar;
                 _barLocked.Checked = p.BarLocked;
+                _clickPause.Value = p.ClickPauseMs;
             }
             finally { _loading = false; }
             FillAppList(false);
@@ -1215,7 +1223,7 @@ namespace AutoClicker
             LoadList(0);
         }
 
-        private void ProfileChanged()
+        private void ProfileChanged(bool fromTyping = false)
         {
             if (_loading) return;
             var p = CurrentProfile;
@@ -1224,6 +1232,15 @@ namespace AutoClicker
             p.Beep = _beep.Checked;
             p.ShowBar = _showBar.Checked;
             p.BarLocked = _barLocked.Checked;
+            if (fromTyping)
+            {
+                int v;
+                if (Theme.TryReadInt(_clickPause, out v)) p.ClickPauseMs = v;
+            }
+            else
+            {
+                p.ClickPauseMs = (int)_clickPause.Value;
+            }
             var app = _app.SelectedItem as AppItem;
             if (app != null) p.AppName = app.Name ?? "";
             if (_profileOn.Checked != _engine.ProfileOn(p.Id))
@@ -1540,6 +1557,7 @@ namespace AutoClicker
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            ProfileChanged();
             Changed(); // commit any typed NumericUpDown value before saving
             _saveTimer.Stop(); _saveTimer.Dispose();
             _statusTimer.Stop(); _statusTimer.Dispose();

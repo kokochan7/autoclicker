@@ -183,6 +183,68 @@ public class ReviewFixTests
         Assert.True(Macro.SameApp("  C:\\Games\\game.exe ", "game"));
         Assert.False(Macro.SameApp("", "game.exe"));
     }
+
+    [Fact]
+    public void ClickPause_PulsesOnLeftClickDown_ResumesWhileHeld_AndDefersImageFire()
+    {
+        long now = 1000;
+        string front = "game.exe";
+        var o = new SharedOutput();
+        var e = new MacroEngine(o, () => front, () => now);
+        var p = new Profile { Name = "D4", AppName = "game.exe", ToggleKey = 0x77, Enabled = false, ClickPauseMs = 400 };
+        p.Macros.Add(new Macro { Name = "spam", OutputKey = 0x45, Mode = PlaybackMode.Toggle, DelayMs = 20, HoldMs = 2 });
+        p.Macros.Add(new Macro { Name = "icon", Source = TriggerSource.Image, ImagePath = "x.png", OutputKey = 0x33, Mode = PlaybackMode.PlayOnce, DelayMs = 20, HoldMs = 2 });
+        e.SetProfiles(new[] { p });
+
+        // Start profile via master key.
+        e.HandleInput(0x77, true);
+        e.HandleInput(0x77, false);
+        Thread.Sleep(70);
+        Assert.True(o.Presses >= 2);
+
+        // Left Click down while game is in front: click passes through (false) and pauses profile for 400 ms.
+        Assert.False(e.HandleInput(KeyNames.VK_LBUTTON, true));
+        Assert.True(e.ProfileClickPaused(p.Id));
+        Assert.False(e.FireImage(e.Runners[1])); // image fire deferred during pause
+        Thread.Sleep(50); // let any press already in flight finish
+        int pausedCount = o.Presses;
+        Thread.Sleep(90);
+        Assert.Equal(pausedCount, o.Presses); // no presses sent during pause
+
+        // Even while Left Click is STILL held down, once 400 ms elapses, skills resume and image triggers fire.
+        now += 400;
+        Assert.False(e.ProfileClickPaused(p.Id));
+        Thread.Sleep(90);
+        Assert.True(o.Presses > pausedCount);
+        Assert.True(e.FireImage(e.Runners[1]));
+
+        // Release Left Click, switch to another app: clicking in another app does not pause the game profile.
+        Assert.False(e.HandleInput(KeyNames.VK_LBUTTON, false));
+        front = "discord.exe";
+        Assert.False(e.HandleInput(KeyNames.VK_LBUTTON, true));
+        Assert.False(e.ProfileClickPaused(p.Id));
+        e.HandleInput(KeyNames.VK_LBUTTON, false);
+
+        e.StopAll();
+        e.WaitAllIdle(2000);
+        Assert.True(o.AllReleased);
+    }
+
+    [Fact]
+    public void ClickPause_RoundTripsAndClampsInSettings()
+    {
+        var s = new AppSettings();
+        s.Profiles.Add(new Profile { Name = "D4", ClickPauseMs = 400 });
+        s.Profiles.Add(new Profile { Name = "Other", ClickPauseMs = 0 });
+        string text = s.Serialize();
+        Assert.Contains("click_pause_ms=400", text);
+        var back = AppSettings.Parse(text);
+        Assert.Equal(400, back.Profiles[0].ClickPauseMs);
+        Assert.Equal(0, back.Profiles[1].ClickPauseMs);
+
+        Assert.Equal(0, AppSettings.Parse("[profile]\nclick_pause_ms=-50\n").Profiles[0].ClickPauseMs);
+        Assert.Equal(Profile.MaxClickPauseMs, AppSettings.Parse("[profile]\nclick_pause_ms=99999\n").Profiles[0].ClickPauseMs);
+    }
 }
 
 public class MatcherOptionTests
