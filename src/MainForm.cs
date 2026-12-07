@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
@@ -19,13 +20,13 @@ namespace AutoClicker
         private readonly InputSender _sender = new InputSender();
         private long _lastHookRestartMs = -100000;
         private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
-        private CheckBox _tolerant, _anySize, _fast;
-        private bool _blockTipShown;
-        private Label _optionsLabel;
-        private FlowLayoutPanel _optionsRow;
         private readonly ScreenWatcher _watcher;
+        private bool _started;
+        private bool _captureExcluded;
+        private Icon _ownIcon;
 
         // Header and list
+        private Panel _header;
         private FlatButton _masterButton, _settingsButton;
         private ListBox _list;
         private FlatButton _newButton, _duplicateButton, _deleteButton;
@@ -34,28 +35,29 @@ namespace AutoClicker
         private int _profileIndex;
         private DarkCombo _profileCombo;
         private FlatButton _newProfileButton, _deleteProfileButton;
+        private CardPanel _profileCard, _macroCard, _emptyCard;
         private TableLayoutPanel _profileGrid, _macroGrid;
         private TextBox _profileName;
-        private CheckBox _profileOn, _beep, _showBar, _barLocked;
+        private ToggleSwitch _profileOn, _beep, _showBar, _barLocked;
         private Label _barLabel;
         private FlowLayoutPanel _barRow;
         private readonly Dictionary<string, StatusBar> _bars = new Dictionary<string, StatusBar>();
+        private readonly HashSet<string> _barKeep = new HashSet<string>();
+        private readonly List<string> _barRemove = new List<string>();
         private int _barTicks;
         private FlatButton _toggleButton, _toggleClearButton;
-        private Label _profileHelp, _profileWarning;
+        private Label _profileWarning;
         private DarkCombo _moveProfile;
         private readonly List<Label> _rowLabels = new List<Label>();
 
         // Editor
         private Panel _editor;
-        private Label _emptyLabel;
         private TextBox _name;
-        private CheckBox _enabled;
+        private ToggleSwitch _enabled;
         private FlatButton _outputButton;
         private DarkCombo _mode;
         private NumericUpDown _repeat, _delay, _hold;
-        private Label _repeatLabel, _modeHelp, _warning;
-        private Label _outputLabel;
+        private Label _repeatUnit, _warning, _outputLabel;
 
         // App filter
         private DarkCombo _app;
@@ -66,15 +68,16 @@ namespace AutoClicker
         // Image trigger
         private DarkCombo _source;
         private PictureBox _preview;
-        private FlowLayoutPanel _imageRow, _areaRow;
+        private FlowLayoutPanel _imageRow, _detectRow, _areaRow, _optionsRow;
         private FlatButton _captureButton, _loadButton, _pickAreaButton, _clearAreaButton;
         private NumericUpDown _match, _scan, _repress;
-        private Label _repressLabel;
-        private Label _imageLabel, _matchLabel, _scanLabel, _areaLabel, _liveLabel, _areaText, _imageStatus;
+        private ToggleSwitch _tolerant, _anySize, _fast;
+        private Label _repressLabel, _imageLabel, _detectLabel, _areaLabel, _optionsLabel, _liveLabel, _areaText, _imageStatus;
 
         // Footer and tray
         private Label _status;
         private NotifyIcon _tray;
+        private ContextMenuStrip _trayMenu;
         private ToolStripMenuItem _trayToggle;
 
         private readonly Timer _saveTimer = new Timer { Interval = 400 };
@@ -82,7 +85,9 @@ namespace AutoClicker
         private bool _loading;
         private bool _exiting;
         private bool _trayTipShown;
+        private bool _blockTipShown;
         private string _saveError;
+        private bool _startHidden;
 
         // Key capture: written on the UI thread, read on the hook thread.
         private volatile CaptureTarget _capture = CaptureTarget.None;
@@ -90,10 +95,10 @@ namespace AutoClicker
 
         private static readonly string[] ModeNames =
         {
-            "Play once",
-            "Play multiple times",
-            "Toggle continuous playback on/off",
-            "Play while the master key is held",
+            "Once",
+            "Multiple",
+            "Toggle",
+            "While held",
             "Queue",
         };
 
@@ -105,7 +110,7 @@ namespace AutoClicker
             _engine = new MacroEngine(_sender, ForegroundApp.Current);
             _engine.On = settings.MacrosOn;
             _engine.SetProfiles(settings.Profiles);
-            _engine.ProfileToggled += (id, on) => BeginInvoke((Action)(() => OnProfileToggled(id, on)));
+            _engine.ProfileToggled += (id, on) => PostUi(() => OnProfileToggled(id, on));
             _watcher = new ScreenWatcher(_engine);
 
             BuildUi();
@@ -116,18 +121,18 @@ namespace AutoClicker
             _saveTimer.Tick += (s, e) => { _saveTimer.Stop(); ApplyAndSave(); };
             _statusTimer.Tick += (s, e) =>
             {
-                // The live match readout is only worked out while it is on screen.
-                _watcher.WantStatus = Visible && WindowState != FormWindowState.Minimized && Selected?.Source == TriggerSource.Image;
-                UpdateStatus(); UpdateImageStatus(); _watcher.CheckHealth(); CheckHook();
+                bool open = Visible && WindowState != FormWindowState.Minimized;
+                _watcher.WantStatus = open && Selected?.Source == TriggerSource.Image;
+                UpdateStatus(open);
+                if (open) UpdateImageStatus();
+                _watcher.CheckHealth();
+                CheckHook();
                 RefreshBars();
             };
-            // Typed numbers count straight away, not only when the box loses focus.
-            foreach (var n in new[] { _repeat, _delay, _hold, _match, _scan, _repress }) n.KeyUp += (s, e) => Changed();
-            _statusTimer.Start();
 
-            _hook = new InputHook(OnInput);
-            _hook.Start();
-            _watcher.Start();
+            // Safe typing handler: reads valid typed integers without forcing NumericUpDown to clamp mid-keystroke.
+            foreach (var n in new[] { _repeat, _delay, _hold, _match, _scan, _repress })
+                n.KeyUp += (s, e) => Changed(fromTyping: true);
 
             Move += (s, e) => TrackOwnWindow();
             Resize += (s, e) => TrackOwnWindow();
@@ -138,13 +143,28 @@ namespace AutoClicker
             _startHidden = startHidden;
         }
 
-        private bool _startHidden;
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Theme.ApplyDarkTitleBar(Handle);
+            try { _captureExcluded = Native.SetWindowDisplayAffinity(Handle, Native.WDA_EXCLUDEFROMCAPTURE); }
+            catch { _captureExcluded = false; }
+            TrackOwnWindow();
+
+            if (!_started)
+            {
+                _started = true;
+                _statusTimer.Start();
+                _hook = new InputHook(OnInput);
+                _hook.Start();
+                _watcher.Start();
+            }
+        }
 
         protected override void SetVisibleCore(bool value)
         {
             if (_startHidden)
             {
-                // Started with --tray: create the window but keep it hidden until opened from the tray.
                 _startHidden = false;
                 if (!IsHandleCreated) CreateHandle();
                 value = false;
@@ -152,28 +172,36 @@ namespace AutoClicker
             base.SetVisibleCore(value);
         }
 
+        private void PostUi(Action action)
+        {
+            if (!IsHandleCreated || IsDisposed) return;
+            try { BeginInvoke(action); } catch { }
+        }
+
         // ───────────────────────────── Input from the hook thread ─────────────────────────────
 
         private bool OnInput(int vk, bool down)
         {
+            // Always swallow the matching key-up for a key that was just captured, even after _capture resets to None.
+            if (!down && _captureSwallowUp.Remove(vk)) return true;
+
             var target = _capture;
             if (target != CaptureTarget.None)
             {
-                if (!down) return _captureSwallowUp.Remove(vk);
+                if (!down) return false;
                 if (vk == 0x1B) // Esc cancels
                 {
                     _capture = CaptureTarget.None;
                     _captureSwallowUp.Add(vk);
-                    BeginInvoke((Action)(() => EndCapture(0)));
+                    PostUi(() => EndCapture(0));
                     return true;
                 }
                 if (target != CaptureTarget.Output && vk == KeyNames.VK_LBUTTON) return false; // never a trigger
                 _capture = CaptureTarget.None;
                 _captureSwallowUp.Add(vk);
-                BeginInvoke((Action)(() => EndCapture(vk, target)));
+                PostUi(() => EndCapture(vk, target));
                 return true;
             }
-            _captureSwallowUp.Clear();
             return _engine.HandleInput(vk, down);
         }
 
@@ -185,193 +213,190 @@ namespace AutoClicker
             BackColor = Theme.Back;
             ForeColor = Theme.Text;
             Font = Theme.Body;
-            // Sizes are scaled by hand with S() so the window looks the same at 100%, 150%, 200% (4K) and so on.
             AutoScaleMode = AutoScaleMode.None;
-            ClientSize = new Size(S(860), S(560));
-            MinimumSize = new Size(S(760), S(520));
+            ClientSize = new Size(S(880), S(580));
+            MinimumSize = new Size(S(780), S(500));
             StartPosition = FormStartPosition.CenterScreen;
-            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            try { _ownIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); Icon = _ownIcon; } catch { }
 
             // Header
-            var header = new Panel { Dock = DockStyle.Top, Height = S(64), BackColor = Theme.Panel, Padding = new Padding(S(20), 0, S(20), 0) };
-            var title = new Label { Text = "CURAD", Font = Theme.Title, ForeColor = Theme.Text, AutoSize = true, Location = new Point(S(20), S(10)) };
-            var subtitle = new Label { Text = "Key repeat and macro playback", Font = Theme.Small, ForeColor = Theme.Dim, AutoSize = true, Location = new Point(S(22), S(38)) };
-            _masterButton = new FlatButton { Width = S(150), Anchor = AnchorStyles.Top | AnchorStyles.Right };
-            _masterButton.Height = Math.Max(S(34), _masterButton.Font.Height + S(16));
+            _header = new Panel { Dock = DockStyle.Top, Height = S(56), BackColor = Theme.Sidebar };
+            _header.Paint += (s, e) =>
+            {
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                int dot = S(9);
+                using (var b = new SolidBrush(_engine.On ? Theme.Good : Theme.Muted))
+                    g.FillEllipse(b, S(20), (_header.Height - dot) / 2, dot, dot);
+                using (var pen = new Pen(Theme.Border))
+                    g.DrawLine(pen, 0, _header.Height - 1, _header.Width, _header.Height - 1);
+            };
+            var title = new Label
+            {
+                Text = "CURAD",
+                Font = Theme.Title,
+                ForeColor = Theme.Text,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+            };
+            title.Location = new Point(S(36), (_header.Height - title.PreferredHeight) / 2);
+
+            _masterButton = new FlatButton { Anchor = AnchorStyles.Top | AnchorStyles.Right, Radius = S(15) };
+            _masterButton.Height = Math.Max(S(30), _masterButton.Font.Height + S(12));
             _masterButton.FitWidth("MACROS OFF", "MACROS ON");
-            _masterButton.Location = new Point(header.Width - S(20) - _masterButton.Width, S(15));
+            _masterButton.Top = (_header.Height - _masterButton.Height) / 2;
             _masterButton.Click += (s, e) => SetMaster(!_engine.On);
-            subtitle.Top = title.Top + title.PreferredHeight;
-            header.Height = Math.Max(header.Height, subtitle.Top + subtitle.PreferredHeight + S(10));
-            _masterButton.Top = Math.Max(S(8), (header.Height - _masterButton.Height) / 2);
-            header.Controls.Add(title);
-            header.Controls.Add(subtitle);
-            header.Controls.Add(_masterButton);
-            _settingsButton = Theme.MakeButton("Settings");
+
+            _settingsButton = Theme.MakeButton("Settings", ButtonStyle.Ghost);
             _settingsButton.FitWidth("Settings");
             _settingsButton.Height = _masterButton.Height;
             _settingsButton.Top = _masterButton.Top;
             _settingsButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _settingsButton.Click += (s, e) => OpenSettings();
-            header.Controls.Add(_settingsButton);
-            header.Resize += (s, e) =>
+
+            _header.Controls.Add(title);
+            _header.Controls.Add(_masterButton);
+            _header.Controls.Add(_settingsButton);
+            _header.Resize += (s, e) =>
             {
-                _masterButton.Left = header.ClientSize.Width - S(20) - _masterButton.Width;
-                _settingsButton.Left = _masterButton.Left - S(10) - _settingsButton.Width;
+                _masterButton.Left = _header.ClientSize.Width - S(18) - _masterButton.Width;
+                _settingsButton.Left = _masterButton.Left - S(8) - _settingsButton.Width;
             };
 
             // Footer
-            var footer = new Panel { Dock = DockStyle.Bottom, Height = S(30), BackColor = Theme.Panel, Padding = new Padding(S(20), 0, S(20), 0) };
+            var footer = new Panel { Dock = DockStyle.Bottom, Height = S(28), BackColor = Theme.Sidebar, Padding = new Padding(S(18), 1, S(18), 0) };
+            footer.Paint += (s, e) => { using (var pen = new Pen(Theme.Border)) e.Graphics.DrawLine(pen, 0, 0, footer.Width, 0); };
             _status = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Font = Theme.Small, ForeColor = Theme.Dim };
             footer.Controls.Add(_status);
 
-            // Left: macro list
-            var left = new Panel { Dock = DockStyle.Left, Width = S(250), BackColor = Theme.Back, Padding = new Padding(S(20), S(16), S(12), S(16)) };
-            var listHeader = Theme.MakeLabel("MACROS", Theme.Section, Theme.Accent);
+            // Left sidebar
+            var left = new Panel { Dock = DockStyle.Left, Width = S(258), BackColor = Theme.Sidebar, Padding = new Padding(S(16), S(14), S(16), S(14)) };
+            left.Paint += (s, e) => { using (var pen = new Pen(Theme.Border)) e.Graphics.DrawLine(pen, left.Width - 1, 0, left.Width - 1, left.Height); };
+
+            // Profile section header with compact inline + / × buttons
+            var profileTop = new Panel { Dock = DockStyle.Top, Height = S(26), BackColor = Theme.Sidebar };
+            var profileHeader = Theme.MakeLabel("PROFILE", Theme.Section, Theme.Dim);
+            profileHeader.Margin = Padding.Empty;
+            profileHeader.Location = new Point(0, (profileTop.Height - profileHeader.PreferredHeight) / 2);
+            _deleteProfileButton = Theme.MakeButton("×", ButtonStyle.Ghost);
+            _deleteProfileButton.Size = new Size(S(26), S(24));
+            _deleteProfileButton.Margin = Padding.Empty;
+            _deleteProfileButton.Dock = DockStyle.Right;
+            _deleteProfileButton.Click += (s, e) => DeleteProfile();
+            _newProfileButton = Theme.MakeButton("+", ButtonStyle.Ghost);
+            _newProfileButton.Size = new Size(S(26), S(24));
+            _newProfileButton.Margin = Padding.Empty;
+            _newProfileButton.Dock = DockStyle.Right;
+            _newProfileButton.Click += (s, e) => AddProfile();
+            profileTop.Controls.Add(profileHeader);
+            profileTop.Controls.Add(_newProfileButton);
+            profileTop.Controls.Add(_deleteProfileButton);
+
+            _profileCombo = new DarkCombo { Dock = DockStyle.Top, MaxDropDownItems = 16 };
+            _profileCombo.SelectedIndexChanged += (s, e) => { if (!_loading && _profileCombo.SelectedIndex >= 0) LoadProfile(_profileCombo.SelectedIndex); };
+
+            var profileGap = new Panel { Dock = DockStyle.Top, Height = S(16), BackColor = Theme.Sidebar };
+            var listHeader = Theme.MakeLabel("MACROS", Theme.Section, Theme.Dim);
             listHeader.Dock = DockStyle.Top;
+            listHeader.Margin = Padding.Empty;
+            var listSpacer = new Panel { Dock = DockStyle.Top, Height = S(6), BackColor = Theme.Sidebar };
+
             _list = new ListBox
             {
                 Dock = DockStyle.Fill,
-                BackColor = Theme.Panel,
+                BackColor = Theme.Sidebar,
                 ForeColor = Theme.Text,
                 BorderStyle = BorderStyle.None,
                 DrawMode = DrawMode.OwnerDrawFixed,
-                ItemHeight = Math.Max(S(44), Theme.BodyBold.Height + Theme.Small.Height + S(10)),
+                ItemHeight = Math.Max(S(48), Theme.BodyBold.Height + Theme.Small.Height + S(16)),
                 IntegralHeight = false,
             };
             _list.DrawItem += DrawListItem;
             _list.SelectedIndexChanged += (s, e) => LoadEditor();
-            var listButtons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = S(42), Padding = new Padding(0, S(6), 0, 0), BackColor = Theme.Back, WrapContents = false };
-            _newButton = Theme.MakeButton("+ New", true); _newButton.Width = S(70);
-            _duplicateButton = Theme.MakeButton("Copy"); _duplicateButton.Width = S(68);
-            _deleteButton = Theme.MakeButton("Delete"); _deleteButton.Width = S(68);
-            _newButton.FitWidth("+ New"); _duplicateButton.FitWidth("Copy"); _deleteButton.FitWidth("Delete");
-            listButtons.Height = _newButton.Height + S(12);
-            left.Width = Math.Max(left.Width, _newButton.Width + _duplicateButton.Width + _deleteButton.Width + S(20 + 12 + 18));
+
+            var listButtons = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Bottom,
+                Padding = new Padding(0, S(10), 0, 0),
+                BackColor = Theme.Sidebar,
+                WrapContents = false,
+            };
+            _newButton = Theme.MakeButton("+ New", ButtonStyle.Primary); _newButton.FitWidth("+ New");
+            _duplicateButton = Theme.MakeButton("Copy"); _duplicateButton.FitWidth("Copy");
+            _deleteButton = Theme.MakeButton("Delete", ButtonStyle.Danger); _deleteButton.FitWidth("Delete");
+            listButtons.Height = _newButton.Height + S(14);
+            left.Width = Math.Max(left.Width, _newButton.Width + _duplicateButton.Width + _deleteButton.Width + S(52));
             _newButton.Click += (s, e) => AddMacro(NewDefaultMacro());
             _duplicateButton.Click += (s, e) => { var m = Selected; if (m != null) { var c = m.Clone(); c.Id = Guid.NewGuid().ToString("N"); c.Name = m.Name + " (copy)"; AddMacro(c); } };
             _deleteButton.Click += (s, e) => DeleteSelected();
             listButtons.Controls.AddRange(new Control[] { _newButton, _duplicateButton, _deleteButton });
-            var listSpacer = new Panel { Dock = DockStyle.Top, Height = S(6) };
 
-            // Profile picker above the macro list
-            var profileHeader = Theme.MakeLabel("PROFILE", Theme.Section, Theme.Accent);
-            profileHeader.Dock = DockStyle.Top;
-            var profileSpacer = new Panel { Dock = DockStyle.Top, Height = S(6) };
-            _profileCombo = new DarkCombo { Dock = DockStyle.Top, MaxDropDownItems = 16 };
-            _profileCombo.SelectedIndexChanged += (s, e) => { if (!_loading && _profileCombo.SelectedIndex >= 0) LoadProfile(_profileCombo.SelectedIndex); };
-            var profileButtons = new FlowLayoutPanel { Dock = DockStyle.Top, Padding = new Padding(0, S(6), 0, 0), BackColor = Theme.Back, WrapContents = false };
-            _newProfileButton = Theme.MakeButton("+ Profile"); _newProfileButton.FitWidth("+ Profile");
-            _deleteProfileButton = Theme.MakeButton("Delete profile"); _deleteProfileButton.FitWidth("Delete profile");
-            _newProfileButton.Click += (s, e) => AddProfile();
-            _deleteProfileButton.Click += (s, e) => DeleteProfile();
-            profileButtons.Controls.AddRange(new Control[] { _newProfileButton, _deleteProfileButton });
-            profileButtons.Height = _newProfileButton.Height + S(12);
-            var profileGap = new Panel { Dock = DockStyle.Top, Height = S(14) };
-            left.Width = Math.Max(left.Width, _newProfileButton.Width + _deleteProfileButton.Width + S(20 + 12 + 12));
-
-            // Docked controls stack from the last one added, so these go in bottom-up.
             left.Controls.Add(_list);
             left.Controls.Add(listSpacer);
             left.Controls.Add(listHeader);
             left.Controls.Add(profileGap);
-            left.Controls.Add(profileButtons);
             left.Controls.Add(_profileCombo);
-            left.Controls.Add(profileSpacer);
-            left.Controls.Add(profileHeader);
+            left.Controls.Add(new Panel { Dock = DockStyle.Top, Height = S(4), BackColor = Theme.Sidebar });
+            left.Controls.Add(profileTop);
             left.Controls.Add(listButtons);
 
-            // Right: editor
-            var right = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Back, Padding = new Padding(S(12), S(16), S(20), S(16)) };
-            _editor = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Panel, Padding = new Padding(S(20), S(14), S(20), S(14)), AutoScroll = true };
-            _emptyLabel = Theme.MakeLabel("This profile has no macros yet. Click \"+ New\" to add one.", Theme.Body, Theme.Dim);
-            _emptyLabel.Dock = DockStyle.Top;
-            _emptyLabel.Padding = new Padding(0, S(8), 0, S(8));
-            right.Controls.Add(_editor);
+            // Right workspace canvas
+            _editor = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Theme.Back,
+                Padding = new Padding(S(20), S(16), S(20), S(16)),
+                AutoScroll = true,
+            };
 
-            _profileGrid = MakeGrid("PROFILE");
+            // Profile card
+            _profileCard = new CardPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
+            _profileOn = Theme.MakeToggle("Active", Theme.Good);
+            _profileOn.CheckedChanged += (s, e) => ProfileChanged();
+            _profileGrid = MakeGrid("PROFILE", _profileOn);
             BuildProfileRows(_profileGrid);
+            _profileCard.Controls.Add(_profileGrid);
 
-            var grid = _macroGrid = MakeGrid("MACRO");
-
-            _name = Theme.MakeText();
-            _name.Width = S(300);
-            _name.TextChanged += (s, e) => Changed();
-            AddRow(grid, "Name", _name);
-
-            _enabled = Theme.MakeCheck("This macro is active");
+            // Macro card
+            _macroCard = new CardPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
+            _enabled = Theme.MakeToggle("Active", Theme.Good);
             _enabled.CheckedChanged += (s, e) => Changed();
-            AddRow(grid, "", _enabled);
+            var grid = _macroGrid = MakeGrid("MACRO", _enabled);
+            BuildMacroRows(grid);
+            _macroCard.Controls.Add(_macroGrid);
 
-            _moveProfile = new DarkCombo { Width = S(300), MaxDropDownItems = 16 };
-            _moveProfile.SelectedIndexChanged += (s, e) => MoveSelectedToProfile();
-            AddRow(grid, "In profile", _moveProfile);
+            // Empty macro placeholder card
+            _emptyCard = new CardPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
+            var emptyLbl = Theme.MakeLabel("No macros yet — click + New to create one.", Theme.Body, Theme.Dim);
+            emptyLbl.Dock = DockStyle.Top;
+            _emptyCard.Controls.Add(emptyLbl);
 
-            _source = new DarkCombo { Width = S(300) };
-            _source.Items.AddRange(new object[] { "The profile's master key is pressed", "An image appears on screen" });
-            _source.SelectedIndexChanged += (s, e) => Changed();
-            AddRow(grid, "Start when", _source);
-
-            BuildImageRows(grid);
-
-            _outputButton = Theme.MakeButton("");
-            _outputButton.Width = S(300);
-            _outputButton.Click += (s, e) => BeginCapture(CaptureTarget.Output);
-            _outputLabel = AddRow(grid, "Key to repeat", _outputButton);
-
-            _mode = new DarkCombo { Width = S(300) };
-            _mode.Items.AddRange(ModeNames);
-            _mode.SelectedIndexChanged += (s, e) => Changed();
-            AddRow(grid, "Playback option", _mode);
-
-            _repeat = Theme.MakeNumber(1, Macro.MaxRepeatCount);
-            _repeat.ValueChanged += (s, e) => Changed();
-            _repeatLabel = AddRow(grid, "Number of times", _repeat);
-
-            _delay = Theme.MakeNumber(Macro.MinDelayMs, Macro.MaxDelayMs);
-            _delay.ValueChanged += (s, e) => Changed();
-            AddRow(grid, "Delay between presses (ms)", _delay);
-
-            _hold = Theme.MakeNumber(0, Macro.MaxHoldMs);
-            _hold.ValueChanged += (s, e) => Changed();
-            AddRow(grid, "Hold each press (ms)", _hold);
-
-            _modeHelp = new Label { AutoSize = true, MaximumSize = new Size(S(480), 0), Font = Theme.Body, ForeColor = Theme.Dim, Margin = new Padding(0, S(14), 0, S(4)) };
-            grid.Controls.Add(_modeHelp, 0, grid.RowCount);
-            grid.SetColumnSpan(_modeHelp, 2);
-            grid.RowCount++;
-
-            _warning = new Label { AutoSize = true, MaximumSize = new Size(S(480), 0), Font = Theme.Body, ForeColor = Theme.Warn, Margin = new Padding(0, S(4), 0, S(4)) };
-            grid.Controls.Add(_warning, 0, grid.RowCount);
-            grid.SetColumnSpan(_warning, 2);
-            grid.RowCount++;
-
-            // Both sections line up on the same label column.
+            // Align label columns identically across both cards
             int labelWidth = 0;
             foreach (var l in _rowLabels) labelWidth = Math.Max(labelWidth, l.PreferredWidth + l.Margin.Horizontal);
-            foreach (var g in new[] { _profileGrid, _macroGrid }) g.ColumnStyles[0] = new ColumnStyle(SizeType.Absolute, labelWidth + S(8));
+            foreach (var g in new[] { _profileGrid, _macroGrid })
+                g.ColumnStyles[0] = new ColumnStyle(SizeType.Absolute, labelWidth + S(8));
 
-            // Docked controls stack from the last one added: profile on top, then the macro (or the empty note).
-            _editor.Controls.Add(_emptyLabel);
-            _editor.Controls.Add(_macroGrid);
-            _editor.Controls.Add(new Panel { Dock = DockStyle.Top, Height = S(18), BackColor = Theme.Panel });
-            _editor.Controls.Add(_profileGrid);
+            _editor.Controls.Add(_emptyCard);
+            _editor.Controls.Add(_macroCard);
+            _editor.Controls.Add(new Panel { Dock = DockStyle.Top, Height = S(14), BackColor = Theme.Back });
+            _editor.Controls.Add(_profileCard);
 
-            Controls.Add(right);
+            Controls.Add(_editor);
             Controls.Add(left);
             Controls.Add(footer);
-            Controls.Add(header);
+            Controls.Add(_header);
         }
 
-        /// <summary>An app in the "Only in app" list. Empty name = any app.</summary>
+        /// <summary>An app in the App filter dropdown. Empty name = any app.</summary>
         private sealed class AppItem
         {
             public string Name, Title;
             public override string ToString() =>
-                string.IsNullOrEmpty(Name) ? "Any app (whole PC)" : (string.IsNullOrEmpty(Title) ? Name : Name + "  (" + Title + ")");
+                string.IsNullOrEmpty(Name) ? "Any app" : (string.IsNullOrEmpty(Title) ? Name : Name + "  (" + Title + ")");
         }
 
-        private static TableLayoutPanel MakeGrid(string title)
+        private static TableLayoutPanel MakeGrid(string title, ToggleSwitch headerToggle)
         {
             var grid = new TableLayoutPanel
             {
@@ -383,75 +408,227 @@ namespace AutoClicker
             };
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+
+            var headerBar = new Panel { Dock = DockStyle.Fill, Height = S(26), Margin = new Padding(0, 0, 0, S(8)), BackColor = Theme.Panel };
             var section = Theme.MakeLabel(title, Theme.Section, Theme.Accent);
-            grid.Controls.Add(section, 0, 0);
-            grid.SetColumnSpan(section, 2);
+            section.Margin = Padding.Empty;
+            section.Location = new Point(0, (headerBar.Height - section.PreferredHeight) / 2);
+            headerToggle.Margin = Padding.Empty;
+            headerToggle.Dock = DockStyle.Right;
+            headerBar.Controls.Add(section);
+            headerBar.Controls.Add(headerToggle);
+
+            grid.Controls.Add(headerBar, 0, 0);
+            grid.SetColumnSpan(headerBar, 2);
+            grid.RowCount = 1;
             return grid;
         }
 
         private void BuildProfileRows(TableLayoutPanel grid)
         {
             _profileName = Theme.MakeText();
-            _profileName.Width = S(300);
+            _profileName.Width = S(280);
             _profileName.TextChanged += (s, e) => ProfileChanged();
-            AddRow(grid, "Profile name", _profileName);
+            AddRow(grid, "Name", _profileName);
 
-            _profileOn = Theme.MakeCheck("Profile is on");
-            _profileOn.CheckedChanged += (s, e) => ProfileChanged();
-            AddRow(grid, "", _profileOn);
-
-            BuildAppRow(grid);
+            _app = new DarkCombo { Width = S(220), DropDownWidth = S(420), MaxDropDownItems = 16 };
+            _app.DropDown += (s, e) => FillAppList(true);
+            _app.SelectedIndexChanged += (s, e) => ProfileChanged();
+            _pickAppButton = Theme.MakeButton("Pick");
+            _pickAppButton.FitWidth("Pick", "Click app...");
+            _pickAppButton.Click += (s, e) => BeginPickApp();
+            _pickAppTimer.Tick += (s, e) => PickAppTick();
+            var appRow = InlineRow(_app, _pickAppButton);
+            AddRow(grid, "App", appRow);
 
             _toggleButton = Theme.MakeButton("");
-            _toggleButton.Width = S(300);
+            _toggleButton.Width = S(220);
             _toggleButton.Click += (s, e) => BeginCapture(CaptureTarget.Toggle);
-            _toggleClearButton = Theme.MakeButton("None");
-            _toggleClearButton.FitWidth("None");
+            _toggleClearButton = Theme.MakeButton("Clear", ButtonStyle.Ghost);
+            _toggleClearButton.FitWidth("Clear");
             _toggleClearButton.Click += (s, e) => { var p = CurrentProfile; if (p == null) return; CancelCapture(); p.ToggleKey = 0; AfterProfileEdit(); };
-            var toggleRow = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty, BackColor = Theme.Panel };
-            toggleRow.Controls.Add(_toggleButton);
-            toggleRow.Controls.Add(_toggleClearButton);
-            AddRow(grid, "Master key", toggleRow);
+            AddRow(grid, "Master key", InlineRow(_toggleButton, _toggleClearButton));
 
-            _beep = Theme.MakeCheck("Beep when the master key switches it on or off");
+            _beep = Theme.MakeToggle("Beep");
+            _showBar = Theme.MakeToggle("Overlay");
+            _barLocked = Theme.MakeToggle("Click-through");
             _beep.CheckedChanged += (s, e) => ProfileChanged();
-            AddRow(grid, "", _beep);
-
-            _showBar = Theme.MakeCheck("Show an ON/OFF bar on screen (drag it to move it)");
-            _barLocked = Theme.MakeCheck("Lock the bar in place so clicks go through to the game");
             _showBar.CheckedChanged += (s, e) => ProfileChanged();
             _barLocked.CheckedChanged += (s, e) => ProfileChanged();
-            _barRow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty, BackColor = Theme.Panel };
-            _barRow.Controls.AddRange(new Control[] { _showBar, _barLocked });
-            _barLabel = AddRow(grid, "Status bar", _barRow);
+            _barRow = InlineRow(_beep, _showBar, _barLocked);
+            _barLabel = AddRow(grid, "Options", _barRow);
 
-            _profileHelp = new Label { AutoSize = true, MaximumSize = new Size(S(480), 0), Font = Theme.Body, ForeColor = Theme.Dim, Margin = new Padding(0, S(10), 0, S(2)) };
-            grid.Controls.Add(_profileHelp, 0, grid.RowCount);
-            grid.SetColumnSpan(_profileHelp, 2);
-            grid.RowCount++;
-
-            _profileWarning = new Label { AutoSize = true, MaximumSize = new Size(S(480), 0), Font = Theme.Body, ForeColor = Theme.Warn, Margin = new Padding(0, S(4), 0, S(2)) };
+            _profileWarning = new Label { AutoSize = true, MaximumSize = new Size(S(480), 0), Font = Theme.Small, ForeColor = Theme.Warn, Margin = new Padding(0, S(6), 0, 0) };
             grid.Controls.Add(_profileWarning, 0, grid.RowCount);
             grid.SetColumnSpan(_profileWarning, 2);
             grid.RowCount++;
         }
 
-        private void BuildAppRow(TableLayoutPanel grid)
+        private void BuildMacroRows(TableLayoutPanel grid)
         {
-            _app = new DarkCombo { Width = S(300), DropDownWidth = S(460), MaxDropDownItems = 16 };
-            _app.DropDown += (s, e) => FillAppList(true);
-            _app.SelectedIndexChanged += (s, e) => ProfileChanged();
-            _pickAppButton = Theme.MakeButton("Pick by clicking its window");
-            _pickAppButton.Width = S(300);
-            _pickAppButton.Click += (s, e) => BeginPickApp();
-            _pickAppTimer.Tick += (s, e) => PickAppTick();
-            var box = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty, BackColor = Theme.Panel };
-            box.Controls.Add(_app);
-            box.Controls.Add(_pickAppButton);
-            AddRow(grid, "Only in app", box);
+            _name = Theme.MakeText();
+            _name.Width = S(280);
+            _name.TextChanged += (s, e) => Changed();
+            AddRow(grid, "Name", _name);
+
+            _moveProfile = new DarkCombo { Width = S(280), MaxDropDownItems = 16 };
+            _moveProfile.SelectedIndexChanged += (s, e) => MoveSelectedToProfile();
+            AddRow(grid, "Profile", _moveProfile);
+
+            _source = new DarkCombo { Width = S(280) };
+            _source.Items.AddRange(new object[] { "Master key", "Screen image" });
+            _source.SelectedIndexChanged += (s, e) => Changed();
+            AddRow(grid, "Trigger", _source);
+
+            BuildImageRows(grid);
+
+            _outputButton = Theme.MakeButton("");
+            _outputButton.Width = S(280);
+            _outputButton.Click += (s, e) => BeginCapture(CaptureTarget.Output);
+            _outputLabel = AddRow(grid, "Output key", _outputButton);
+
+            _mode = new DarkCombo { Width = S(280) };
+            _mode.Items.AddRange(ModeNames);
+            _mode.SelectedIndexChanged += (s, e) => Changed();
+            AddRow(grid, "Playback", _mode);
+
+            _delay = Theme.MakeNumber(Macro.MinDelayMs, Macro.MaxDelayMs, 78);
+            _delay.ValueChanged += (s, e) => Changed();
+            _hold = Theme.MakeNumber(0, Macro.MaxHoldMs, 68);
+            _hold.ValueChanged += (s, e) => Changed();
+            _repeat = Theme.MakeNumber(1, Macro.MaxRepeatCount, 68);
+            _repeat.ValueChanged += (s, e) => Changed();
+            _repeatUnit = MiniLabel("Count");
+
+            var timingRow = InlineRow(
+                MiniLabel("Delay ms"), _delay,
+                MiniLabel("Hold ms"), _hold,
+                _repeatUnit, _repeat);
+            AddRow(grid, "Timing", timingRow);
+
+            _warning = new Label { AutoSize = true, MaximumSize = new Size(S(480), 0), Font = Theme.Small, ForeColor = Theme.Warn, Margin = new Padding(0, S(6), 0, 0) };
+            grid.Controls.Add(_warning, 0, grid.RowCount);
+            grid.SetColumnSpan(_warning, 2);
+            grid.RowCount++;
         }
 
-        /// <summary>Fills the app list with running windowed apps, keeping the profile's app even if it isn't running.</summary>
+        private void BuildImageRows(TableLayoutPanel grid)
+        {
+            _preview = new PictureBox
+            {
+                Width = S(56), Height = S(56),
+                SizeMode = PictureBoxSizeMode.Zoom,
+                BackColor = Theme.Field,
+                Margin = new Padding(0, S(2), S(10), S(2)),
+            };
+            _captureButton = Theme.MakeButton("Capture", ButtonStyle.Primary);
+            _captureButton.FitWidth("Capture");
+            _captureButton.Click += (s, e) => CaptureImage();
+            _loadButton = Theme.MakeButton("Browse...");
+            _loadButton.FitWidth("Browse...");
+            _loadButton.Click += (s, e) => LoadImageFile();
+            int bw = Math.Max(_captureButton.Width, _loadButton.Width);
+            _captureButton.Width = _loadButton.Width = bw;
+            var imgButtons = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty, BackColor = Theme.Panel };
+            imgButtons.Controls.Add(_captureButton);
+            imgButtons.Controls.Add(_loadButton);
+            _imageRow = InlineRow(_preview, imgButtons);
+            _imageLabel = AddRow(grid, "Image", _imageRow);
+
+            _match = Theme.MakeNumber(Macro.MinMatchPercent, Macro.MaxMatchPercent, 64);
+            _match.ValueChanged += (s, e) => Changed();
+            _scan = Theme.MakeNumber(Macro.MinScanMs, Macro.MaxScanMs, 76);
+            _scan.ValueChanged += (s, e) => Changed();
+            _detectRow = InlineRow(MiniLabel("Match %"), _match, MiniLabel("Scan ms"), _scan);
+            _detectLabel = AddRow(grid, "Detection", _detectRow);
+
+            _repress = Theme.MakeNumber(0, Macro.MaxRepressMs, 86);
+            _repress.Increment = 100;
+            _repress.ValueChanged += (s, e) => Changed();
+            _repressLabel = AddRow(grid, "Retry (ms)", _repress);
+
+            _areaText = new Label { AutoSize = true, Font = Theme.Body, ForeColor = Theme.Text, Margin = new Padding(0, S(6), S(10), S(2)) };
+            _pickAreaButton = Theme.MakeButton("Pick");
+            _pickAreaButton.FitWidth("Pick");
+            _pickAreaButton.Click += (s, e) => PickArea();
+            _clearAreaButton = Theme.MakeButton("Reset", ButtonStyle.Ghost);
+            _clearAreaButton.FitWidth("Reset");
+            _clearAreaButton.Click += (s, e) => { var m = Selected; if (m == null) return; m.AreaX = m.AreaY = m.AreaWidth = m.AreaHeight = 0; AfterImageEdit(); };
+            _areaRow = InlineRow(_areaText, _pickAreaButton, _clearAreaButton);
+            _areaLabel = AddRow(grid, "Area", _areaRow);
+
+            _tolerant = Theme.MakeToggle("Brightness");
+            _anySize = Theme.MakeToggle("Multi-size");
+            _fast = Theme.MakeToggle("DXGI");
+            foreach (var c in new[] { _tolerant, _anySize, _fast }) c.CheckedChanged += (s, e) => Changed();
+            _optionsRow = InlineRow(_tolerant, _anySize, _fast);
+            _optionsLabel = AddRow(grid, "Matching", _optionsRow);
+
+            _imageStatus = new Label { AutoSize = true, MaximumSize = new Size(S(380), 0), Font = Theme.SmallBold, ForeColor = Theme.Good, Margin = new Padding(0, S(6), S(6), S(6)) };
+            _liveLabel = AddRow(grid, "Status", _imageStatus);
+        }
+
+        private static FlowLayoutPanel InlineRow(params Control[] controls)
+        {
+            var row = new FlowLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                WrapContents = true,
+                Margin = Padding.Empty,
+                BackColor = Theme.Panel,
+            };
+            row.Controls.AddRange(controls);
+            return row;
+        }
+
+        private static Label MiniLabel(string text)
+        {
+            return new Label
+            {
+                Text = text,
+                AutoSize = true,
+                Font = Theme.Small,
+                ForeColor = Theme.Dim,
+                BackColor = Color.Transparent,
+                Margin = new Padding(0, S(7), S(4), S(4)),
+            };
+        }
+
+        private static int S(int px) => Theme.S(px);
+
+        private Label AddRow(TableLayoutPanel grid, string label, Control control)
+        {
+            int row = grid.RowCount;
+            var l = Theme.MakeLabel(label, Theme.Body, Theme.Dim);
+            _rowLabels.Add(l);
+            grid.Controls.Add(l, 0, row);
+            grid.Controls.Add(control, 1, row);
+            grid.RowCount = row + 1;
+            return l;
+        }
+
+        private void BuildTray()
+        {
+            _trayMenu = new ContextMenuStrip { BackColor = Theme.Sidebar, ForeColor = Theme.Text, ShowImageMargin = false };
+            var open = new ToolStripMenuItem("Open " + AppInfo.Name, null, (s, e) => ShowFromTray());
+            _trayToggle = new ToolStripMenuItem("Macros on", null, (s, e) => SetMaster(!_engine.On));
+            var settings = new ToolStripMenuItem("Settings...", null, (s, e) => OpenSettings());
+            var exit = new ToolStripMenuItem("Exit", null, (s, e) => ExitApp());
+            _trayMenu.Items.AddRange(new ToolStripItem[] { open, _trayToggle, settings, new ToolStripSeparator(), exit });
+
+            _tray = new NotifyIcon
+            {
+                Icon = Icon ?? SystemIcons.Application,
+                Text = AppInfo.Name,
+                ContextMenuStrip = _trayMenu,
+                Visible = true,
+            };
+            _tray.DoubleClick += (s, e) => ShowFromTray();
+        }
+
+        // ───────────────────────────── App filter ─────────────────────────────
+
         private void FillAppList(bool listRunning)
         {
             string current = CurrentProfile?.AppName ?? "";
@@ -462,7 +639,7 @@ namespace AutoClicker
                 {
                     foreach (var kv in ForegroundApp.WindowedApps())
                         if (!Macro.SameApp(kv.Key, Application.ExecutablePath))
-                            items.Add(new AppItem { Name = kv.Key, Title = Shorten(kv.Value, 50) });
+                            items.Add(new AppItem { Name = kv.Key, Title = Shorten(kv.Value, 42) });
                 }
                 catch { }
             }
@@ -496,9 +673,8 @@ namespace AutoClicker
             if (CurrentProfile == null) return;
             if (_pickAppTimer.Enabled) { EndPickApp(null); return; }
             _pickAppUntil = DateTime.UtcNow.AddSeconds(15);
-            _pickAppButton.Primary = true;
-            _pickAppButton.Text = "Now click the app's window...";
-            _pickAppButton.Invalidate();
+            _pickAppButton.Style = ButtonStyle.Primary;
+            _pickAppButton.Text = "Click app...";
             _pickAppTimer.Start();
         }
 
@@ -506,121 +682,21 @@ namespace AutoClicker
         {
             if (DateTime.UtcNow > _pickAppUntil) { EndPickApp(null); return; }
             string name = ForegroundApp.Current();
-            // Wait until some other app comes to the front.
             if (string.IsNullOrEmpty(name) || Macro.SameApp(name, Application.ExecutablePath)) return;
             EndPickApp(name);
-            Activate(); // come back so they can see what was picked
+            Activate();
         }
 
         private void EndPickApp(string name)
         {
             _pickAppTimer.Stop();
-            _pickAppButton.Primary = false;
-            _pickAppButton.Text = "Pick by clicking its window";
-            _pickAppButton.Invalidate();
+            _pickAppButton.Style = ButtonStyle.Default;
+            _pickAppButton.Text = "Pick";
             var p = CurrentProfile;
             if (p == null || name == null) return;
             p.AppName = Macro.CleanApp(name);
             FillAppList(false);
             AfterProfileEdit();
-        }
-
-        private void BuildImageRows(TableLayoutPanel grid)
-        {
-            _preview = new PictureBox
-            {
-                Width = S(64), Height = S(64),
-                SizeMode = PictureBoxSizeMode.Zoom,
-                BackColor = Theme.Field,
-                Margin = new Padding(0, S(3), S(10), S(3)),
-            };
-            _captureButton = Theme.MakeButton("Capture from screen", true);
-            _captureButton.FitWidth("Capture from screen");
-            _captureButton.Click += (s, e) => CaptureImage();
-            _loadButton = Theme.MakeButton("Load image file...");
-            _loadButton.FitWidth("Load image file...");
-            _loadButton.Click += (s, e) => LoadImageFile();
-            int bw = Math.Max(_captureButton.Width, _loadButton.Width);
-            _captureButton.Width = _loadButton.Width = bw;
-            var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty, BackColor = Theme.Panel };
-            buttons.Controls.Add(_captureButton);
-            buttons.Controls.Add(_loadButton);
-            _imageRow = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty, BackColor = Theme.Panel };
-            _imageRow.Controls.Add(_preview);
-            _imageRow.Controls.Add(buttons);
-            _imageLabel = AddRow(grid, "Image to watch for", _imageRow);
-
-            _match = Theme.MakeNumber(Macro.MinMatchPercent, Macro.MaxMatchPercent);
-            _match.ValueChanged += (s, e) => Changed();
-            _matchLabel = AddRow(grid, "Match needed (%)", _match);
-
-            _scan = Theme.MakeNumber(Macro.MinScanMs, Macro.MaxScanMs);
-            _scan.ValueChanged += (s, e) => Changed();
-            _scanLabel = AddRow(grid, "Check screen every (ms)", _scan);
-
-            _repress = Theme.MakeNumber(0, Macro.MaxRepressMs);
-            _repress.Increment = 100;
-            _repress.ValueChanged += (s, e) => Changed();
-            _repressLabel = AddRow(grid, "Press again if still there (ms)", _repress);
-
-            _tolerant = Theme.MakeCheck("Ignore brightness changes (flashes, darker scenes)");
-            _anySize = Theme.MakeCheck("Also find it 10–20% bigger or smaller");
-            _fast = Theme.MakeCheck("Fast DirectX capture (experimental)");
-            foreach (var c in new[] { _tolerant, _anySize, _fast }) c.CheckedChanged += (s, e) => Changed();
-            _optionsRow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty, BackColor = Theme.Panel };
-            _optionsRow.Controls.AddRange(new Control[] { _tolerant, _anySize, _fast });
-            _optionsLabel = AddRow(grid, "Matching", _optionsRow);
-
-            _areaText = new Label { AutoSize = true, Font = Theme.Body, ForeColor = Theme.Text, Margin = new Padding(0, S(6), S(6), S(2)) };
-            _pickAreaButton = Theme.MakeButton("Pick area");
-            _pickAreaButton.FitWidth("Pick area");
-            _pickAreaButton.Click += (s, e) => PickArea();
-            _clearAreaButton = Theme.MakeButton("Whole screen");
-            _clearAreaButton.FitWidth("Whole screen");
-            _clearAreaButton.Click += (s, e) => { var m = Selected; if (m == null) return; m.AreaX = m.AreaY = m.AreaWidth = m.AreaHeight = 0; AfterImageEdit(); };
-            var areaButtons = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty, BackColor = Theme.Panel };
-            areaButtons.Controls.Add(_pickAreaButton);
-            areaButtons.Controls.Add(_clearAreaButton);
-            _areaRow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty, BackColor = Theme.Panel };
-            _areaRow.Controls.Add(_areaText);
-            _areaRow.Controls.Add(areaButtons);
-            _areaLabel = AddRow(grid, "Where to look", _areaRow);
-
-            _imageStatus = new Label { AutoSize = true, MaximumSize = new Size(S(320), 0), Font = Theme.Body, ForeColor = Theme.Good, Margin = new Padding(0, S(6), S(6), S(6)) };
-            _liveLabel = AddRow(grid, "Live", _imageStatus);
-        }
-
-        private static int S(int px) => Theme.S(px);
-
-        private Label AddRow(TableLayoutPanel grid, string label, Control control)
-        {
-            int row = grid.RowCount;
-            if (row == 0) row = 1; // row 0 holds the section title
-            var l = Theme.MakeLabel(label, Theme.Body, Theme.Dim);
-            _rowLabels.Add(l);
-            grid.Controls.Add(l, 0, row);
-            grid.Controls.Add(control, 1, row);
-            grid.RowCount = row + 1;
-            return l;
-        }
-
-        private void BuildTray()
-        {
-            var menu = new ContextMenuStrip { BackColor = Theme.Panel, ForeColor = Theme.Text, ShowImageMargin = false };
-            var open = new ToolStripMenuItem("Open " + AppInfo.Name, null, (s, e) => ShowFromTray());
-            _trayToggle = new ToolStripMenuItem("Macros on", null, (s, e) => SetMaster(!_engine.On));
-            var settings = new ToolStripMenuItem("Settings...", null, (s, e) => OpenSettings());
-            var exit = new ToolStripMenuItem("Exit", null, (s, e) => ExitApp());
-            menu.Items.AddRange(new ToolStripItem[] { open, _trayToggle, settings, new ToolStripSeparator(), exit });
-
-            _tray = new NotifyIcon
-            {
-                Icon = Icon ?? SystemIcons.Application,
-                Text = AppInfo.Name,
-                ContextMenuStrip = menu,
-                Visible = true,
-            };
-            _tray.DoubleClick += (s, e) => ShowFromTray();
         }
 
         // ───────────────────────────── List ─────────────────────────────
@@ -655,35 +731,58 @@ namespace AutoClicker
             if (e.Index < 0 || e.Index >= macros.Count) return;
             var m = macros[e.Index];
             bool sel = (e.State & DrawItemState.Selected) != 0;
-            using (var b = new SolidBrush(sel ? Theme.FieldHover : Theme.Panel)) e.Graphics.FillRectangle(b, e.Bounds);
-            if (sel) using (var a = new SolidBrush(Theme.Accent)) e.Graphics.FillRectangle(a, e.Bounds.X, e.Bounds.Y, S(3), e.Bounds.Height);
+
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var bg = new SolidBrush(Theme.Sidebar)) g.FillRectangle(bg, e.Bounds);
+
+            var card = new Rectangle(e.Bounds.X, e.Bounds.Y + S(2), e.Bounds.Width - 1, e.Bounds.Height - S(5));
+            using (var path = FlatButton.Rounded(card, S(7)))
+            using (var fill = new SolidBrush(sel ? Theme.Field : Theme.Panel))
+            using (var pen = new Pen(sel ? Theme.BorderLight : Theme.Border))
+            {
+                g.FillPath(fill, path);
+                g.DrawPath(pen, path);
+            }
+            if (sel)
+            {
+                var bar = new Rectangle(card.X + 1, card.Y + S(7), S(3), card.Height - S(14));
+                using (var bp = FlatButton.Rounded(bar, S(2)))
+                using (var ab = new SolidBrush(Theme.Accent))
+                    g.FillPath(ab, bp);
+            }
+
+            int dot = S(7);
+            using (var db = new SolidBrush(m.Enabled ? (m.IsComplete ? Theme.Good : Theme.Accent) : Theme.Muted))
+                g.FillEllipse(db, card.X + S(10), card.Y + S(12), dot, dot);
 
             int nameH = Theme.BodyBold.Height, subH = Theme.Small.Height;
-            int top = e.Bounds.Y + Math.Max(0, (e.Bounds.Height - nameH - subH) / 2);
-            var nameRect = new Rectangle(e.Bounds.X + S(12), top, e.Bounds.Width - S(16), nameH);
-            var subRect = new Rectangle(e.Bounds.X + S(12), top + nameH, e.Bounds.Width - S(16), subH);
-            string name = string.IsNullOrWhiteSpace(m.Name) ? "(no name)" : m.Name;
-            TextRenderer.DrawText(e.Graphics, name, Theme.BodyBold, nameRect, m.Enabled ? Theme.Text : Theme.Dim, TextFormatFlags.EndEllipsis | TextFormatFlags.Left);
+            int top = card.Y + Math.Max(S(4), (card.Height - nameH - subH) / 2);
+            var nameRect = new Rectangle(card.X + S(23), top, card.Width - S(30), nameH);
+            var subRect = new Rectangle(card.X + S(23), top + nameH, card.Width - S(30), subH);
+
+            string name = string.IsNullOrWhiteSpace(m.Name) ? "Untitled" : m.Name;
+            TextRenderer.DrawText(g, name, Theme.BodyBold, nameRect, m.Enabled ? Theme.Text : Theme.Dim, TextFormatFlags.EndEllipsis | TextFormatFlags.Left);
+
             string sub;
             if (m.Source == TriggerSource.Image)
-                sub = !m.IsComplete ? "Image or key not set yet"
-                    : "Image  >  " + KeyNames.Name(m.OutputKey) + PlaybackSummary(m);
+                sub = !m.IsComplete ? "Incomplete" : "Image → " + KeyNames.Name(m.OutputKey) + PlaybackSummary(m);
             else
-                sub = m.TriggerKey == 0 ? "Set the profile's master key"
-                    : m.OutputKey == 0 ? "Key to press not set yet"
-                    : "Master key  >  " + KeyNames.Name(m.OutputKey) + PlaybackSummary(m);
-            if (!m.Enabled) sub = "Off  ·  " + sub;
-            TextRenderer.DrawText(e.Graphics, sub, Theme.Small, subRect, Theme.Dim, TextFormatFlags.EndEllipsis | TextFormatFlags.Left);
+                sub = m.TriggerKey == 0 ? "No master key"
+                    : m.OutputKey == 0 ? "No output key"
+                    : "Key → " + KeyNames.Name(m.OutputKey) + PlaybackSummary(m);
+            if (!m.Enabled) sub = "Off · " + sub;
+            TextRenderer.DrawText(g, sub, Theme.Small, subRect, Theme.Dim, TextFormatFlags.EndEllipsis | TextFormatFlags.Left);
         }
 
         private static string PlaybackSummary(Macro m)
         {
             switch (m.Mode)
             {
-                case PlaybackMode.PlayOnce: return "  once";
+                case PlaybackMode.PlayOnce: return " · Once";
                 case PlaybackMode.PlayMultipleTimes:
-                case PlaybackMode.Queue: return "  ×" + m.RepeatCount;
-                default: return "  every " + m.DelayMs + " ms";
+                case PlaybackMode.Queue: return " · ×" + m.RepeatCount;
+                default: return " · " + m.DelayMs + " ms";
             }
         }
 
@@ -718,7 +817,7 @@ namespace AutoClicker
             var answer = MessageBox.Show(this, "Delete \"" + m.Name + "\"?", AppInfo.Name, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (answer != DialogResult.Yes) return;
             macros.RemoveAt(i);
-            DeleteUnusedImage(m.ImagePath); // only if no other macro uses the same picture
+            DeleteUnusedImage(m.ImagePath);
             LoadList(i);
             ScheduleSave();
         }
@@ -729,8 +828,8 @@ namespace AutoClicker
         {
             CancelCapture();
             var m = Selected;
-            _macroGrid.Visible = m != null;
-            _emptyLabel.Visible = m == null;
+            _macroCard.Visible = m != null;
+            _emptyCard.Visible = m == null;
             _duplicateButton.Enabled = _deleteButton.Enabled = m != null;
             if (m == null) return;
 
@@ -757,7 +856,7 @@ namespace AutoClicker
             RefreshEditorText();
         }
 
-        private void Changed()
+        private void Changed(bool fromTyping = false)
         {
             if (_loading) return;
             var m = Selected;
@@ -769,10 +868,8 @@ namespace AutoClicker
             if (source != m.Source)
             {
                 m.Source = source;
-                // "Press once each time it shows up" is what an image trigger is usually for.
                 if (source == TriggerSource.Image && m.Mode == PlaybackMode.Toggle)
                     m.Mode = PlaybackMode.PlayOnce;
-                // A macro becoming an image macro for the first time takes the defaults from Settings.
                 if (source == TriggerSource.Image && string.IsNullOrEmpty(m.ImagePath))
                 {
                     m.MatchPercent = _settings.DefaultMatchPercent;
@@ -787,15 +884,29 @@ namespace AutoClicker
                 }
                 finally { _loading = false; }
             }
-            m.MatchPercent = (int)_match.Value;
-            m.ScanMs = (int)_scan.Value;
-            m.RepressMs = (int)_repress.Value;
+            if (fromTyping)
+            {
+                int v;
+                if (Theme.TryReadInt(_match, out v)) m.MatchPercent = v;
+                if (Theme.TryReadInt(_scan, out v)) m.ScanMs = v;
+                if (Theme.TryReadInt(_repress, out v)) m.RepressMs = v;
+                if (Theme.TryReadInt(_repeat, out v)) m.RepeatCount = v;
+                if (Theme.TryReadInt(_delay, out v)) m.DelayMs = v;
+                if (Theme.TryReadInt(_hold, out v)) m.HoldMs = v;
+            }
+            else
+            {
+                m.MatchPercent = (int)_match.Value;
+                m.ScanMs = (int)_scan.Value;
+                m.RepressMs = (int)_repress.Value;
+                m.RepeatCount = (int)_repeat.Value;
+                m.DelayMs = (int)_delay.Value;
+                m.HoldMs = (int)_hold.Value;
+            }
             m.Tolerant = _tolerant.Checked;
             m.AnySize = _anySize.Checked;
             m.FastCapture = _fast.Checked;
-            m.RepeatCount = (int)_repeat.Value;
-            m.DelayMs = (int)_delay.Value;
-            m.HoldMs = (int)_hold.Value;
+
             RefreshProfileText();
             RefreshEditorText();
             _list.Invalidate();
@@ -807,54 +918,29 @@ namespace AutoClicker
             var m = Selected;
             if (m == null) return;
             if (_capture == CaptureTarget.None)
-            {
-                _outputButton.Text = m.OutputKey == 0 ? "Click, then press a key or mouse button" : KeyNames.Name(m.OutputKey);
-            }
+                _outputButton.Text = m.OutputKey == 0 ? "Click to bind" : KeyNames.Name(m.OutputKey);
+
             bool image = m.Source == TriggerSource.Image;
             SetRowVisible(_imageLabel, _imageRow, image);
-            SetRowVisible(_matchLabel, _match, image);
-            SetRowVisible(_scanLabel, _scan, image);
+            SetRowVisible(_detectLabel, _detectRow, image);
             SetRowVisible(_areaLabel, _areaRow, image);
+            SetRowVisible(_optionsLabel, _optionsRow, image);
             SetRowVisible(_liveLabel, _imageStatus, image);
             bool once = m.Mode == PlaybackMode.PlayOnce || m.Mode == PlaybackMode.PlayMultipleTimes;
             SetRowVisible(_repressLabel, _repress, image && once);
-            SetRowVisible(_optionsLabel, _optionsRow, image);
-            _outputLabel.Text = m.Mode == PlaybackMode.PlayOnce ? "Key to press" : "Key to repeat";
-            _areaText.Text = m.HasArea ? "Area " + m.AreaWidth + " × " + m.AreaHeight + " at (" + m.AreaX + ", " + m.AreaY + ")" : "Whole screen (all monitors)";
+            _outputLabel.Text = m.Mode == PlaybackMode.PlayOnce ? "Output key" : "Repeat key";
+            _areaText.Text = m.HasArea ? m.AreaWidth + " × " + m.AreaHeight + " @ (" + m.AreaX + ", " + m.AreaY + ")" : "Whole screen";
             _clearAreaButton.Enabled = m.HasArea;
             if (image) UpdateImageStatus();
 
             bool usesCount = m.Mode == PlaybackMode.PlayMultipleTimes || m.Mode == PlaybackMode.Queue;
-            _repeat.Enabled = usesCount;
-            _repeatLabel.ForeColor = usesCount ? Theme.Dim : Theme.Border;
+            _repeat.Visible = _repeatUnit.Visible = usesCount;
 
-            string trig = m.TriggerKey == 0 ? "the master key (not set yet: set it on the profile above)" : "the master key (" + KeyNames.Name(m.TriggerKey) + ")";
-            string outKey = m.OutputKey == 0 ? "the key" : KeyNames.Name(m.OutputKey);
-            if (image) _modeHelp.Text = ImageHelp(m, outKey);
-            else switch (m.Mode)
-            {
-                case PlaybackMode.PlayOnce:
-                    _modeHelp.Text = "When " + trig + " switches the profile on, " + outKey + " is pressed once."; break;
-                case PlaybackMode.PlayMultipleTimes:
-                    _modeHelp.Text = "When " + trig + " switches the profile on, " + outKey + " is pressed " + m.RepeatCount + " times, " + m.DelayMs + " ms apart."; break;
-                case PlaybackMode.Toggle:
-                    _modeHelp.Text = "When " + trig + " switches the profile on, " + outKey + " repeats every " + m.DelayMs + " ms until the next press switches the profile off."; break;
-                case PlaybackMode.WhileHeld:
-                    _modeHelp.Text = "When " + trig + " switches the profile on, " + outKey + " repeats every " + m.DelayMs + " ms for as long as you hold the key down."; break;
-                case PlaybackMode.Queue:
-                    _modeHelp.Text = "When " + trig + " switches the profile on, " + m.RepeatCount + " presses of " + outKey + " are queued and played " + m.DelayMs + " ms apart."; break;
-            }
-            if (!image) _modeHelp.Text += " Every key macro in this profile starts with the same press.";
-
-            if (m.HasApp)
-                _modeHelp.Text += "\n\nOnly works while " + m.AppName + " is the active window (set on the profile). " + (image
-                    ? "The screen isn't checked while another app is in front, and anything playing pauses."
-                    : "In other apps the master key does its normal job, and anything playing pauses.");
             var warnings = new List<string>();
-            if (image && !string.IsNullOrEmpty(m.ImagePath) && !File.Exists(m.ImagePath)) warnings.Add("The image file is missing. Capture or load it again.");
-            if (m.HoldMs >= m.DelayMs) warnings.Add("Hold time is as long as the delay, so each press is shortened to " + m.EffectiveHoldMs + " ms.");
-            if (!image && m.TriggerKey == 0) warnings.Add("This profile has no master key yet, so this macro can't start. Set one at the top.");
-            _warning.Text = string.Join("\n", warnings);
+            if (image && !string.IsNullOrEmpty(m.ImagePath) && !File.Exists(m.ImagePath)) warnings.Add("Image file missing.");
+            if (m.HoldMs >= m.DelayMs) warnings.Add("Hold shortened to " + m.EffectiveHoldMs + " ms (must be < delay).");
+            if (!image && m.TriggerKey == 0) warnings.Add("Set a master key on the profile above.");
+            _warning.Text = string.Join("  ", warnings);
             _warning.Visible = warnings.Count > 0;
         }
 
@@ -864,35 +950,11 @@ namespace AutoClicker
             control.Visible = visible;
         }
 
-        private static string ImageHelp(Macro m, string outKey)
-        {
-            string text;
-            switch (m.Mode)
-            {
-                case PlaybackMode.PlayOnce:
-                    text = "Each time the image appears on screen, " + outKey + " is pressed once. " + (m.RepressMs > 0
-                        ? "If it's still showing " + m.RepressMs + " ms after the press (the game missed it), it's pressed again."
-                        : "It won't press again until the image goes away and comes back. Set \"Press again if still there\" if the game sometimes misses the press."); break;
-                case PlaybackMode.PlayMultipleTimes:
-                    text = "Each time the image appears, " + outKey + " is pressed " + m.RepeatCount + " times, " + m.DelayMs + " ms apart."; break;
-                case PlaybackMode.Toggle:
-                    text = "Each time the image appears, repeating " + outKey + " every " + m.DelayMs + " ms starts, or stops if it was already running."; break;
-                case PlaybackMode.WhileHeld:
-                    text = outKey + " repeats every " + m.DelayMs + " ms for as long as the image stays on screen."; break;
-                default:
-                    text = "Each time the image appears, " + m.RepeatCount + " presses of " + outKey + " are added to a queue and played " + m.DelayMs + " ms apart."; break;
-            }
-            return text + "\n\nTip: \"Capture from screen\" grabs the icon at the exact size the game draws it, which matches best. " +
-                   "If the game runs in exclusive fullscreen and nothing is found, switch it to borderless or windowed mode. " +
-                   "Picking a smaller area to look in uses less CPU.";
-        }
-
         private void UpdateImageStatus()
         {
             var m = Selected;
             if (m == null || m.Source != TriggerSource.Image) return;
-            string s = _watcher.StatusFor(m.Id);
-            if (s == null) s = _engine.On ? "Starting..." : "Not watching: macros are off.";
+            string s = _watcher.StatusFor(m.Id) ?? (_engine.On ? "Starting..." : "Macros off");
             if (_imageStatus.Text != s) _imageStatus.Text = s;
             _imageStatus.ForeColor = s.StartsWith("Seen") ? Theme.Good : (s.StartsWith("Watching") ? Theme.Text : Theme.Dim);
         }
@@ -902,9 +964,10 @@ namespace AutoClicker
         private void TrackOwnWindow()
         {
             if (_watcher == null) return;
-            // Only while this window is the active one: if it sits behind the game it isn't on screen, and
-            // blanking its area would hide icons there.
-            bool showing = Visible && WindowState != FormWindowState.Minimized && ActiveForm == this;
+            // On Windows 10 2004+, WDA_EXCLUDEFROMCAPTURE hides MainForm from all captures automatically
+            // (including when unfocused on a second monitor). Fall back to rectangle blanking only if unsupported.
+            if (_captureExcluded) { _watcher.OwnWindow = Rectangle.Empty; return; }
+            bool showing = Visible && WindowState != FormWindowState.Minimized;
             _watcher.OwnWindow = showing ? Bounds : Rectangle.Empty;
         }
 
@@ -925,10 +988,8 @@ namespace AutoClicker
             catch { }
         }
 
-        /// <summary>Saves the picture as a PNG in the settings folder and points the macro at it.</summary>
         private void UseImage(Macro m, Bitmap bmp)
         {
-            // Check it is usable before saving anything.
             new MatchTemplate(ScreenWatcher.ToPixels(bmp));
             Directory.CreateDirectory(ImagesFolder);
             string path = Path.Combine(ImagesFolder, "image-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + ".png");
@@ -940,7 +1001,6 @@ namespace AutoClicker
             AfterImageEdit();
         }
 
-        /// <summary>Removes an old picture from the images folder once no macro uses it.</summary>
         private void DeleteUnusedImage(string path)
         {
             if (string.IsNullOrEmpty(path)) return;
@@ -949,7 +1009,9 @@ namespace AutoClicker
                 string full = Path.GetFullPath(path);
                 if (!string.Equals(Path.GetDirectoryName(full), Path.GetFullPath(ImagesFolder), StringComparison.OrdinalIgnoreCase)) return;
                 foreach (var other in _settings.AllMacros)
-                    if (string.Equals(other.ImagePath, path, StringComparison.OrdinalIgnoreCase)) return;
+                    if (!string.IsNullOrEmpty(other.ImagePath) &&
+                        string.Equals(Path.GetFullPath(other.ImagePath), full, StringComparison.OrdinalIgnoreCase))
+                        return;
                 File.Delete(full);
             }
             catch { }
@@ -971,15 +1033,15 @@ namespace AutoClicker
             try
             {
                 Bitmap crop;
-                ScreenPicker.Pick(this, "Drag a box tightly around the icon.", true, out crop);
+                ScreenPicker.Pick(this, "Drag around the icon", true, out crop);
                 if (crop == null) return;
                 using (crop) UseImage(m, crop);
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "Couldn't use that picture: " + ex.Message, AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, "Couldn't use image: " + ex.Message, AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
-            finally { _watcher.Paused = false; }
+            finally { _watcher.Paused = false; _watcher.Wake(); }
         }
 
         private void LoadImageFile()
@@ -988,7 +1050,7 @@ namespace AutoClicker
             if (m == null) return;
             using (var dlg = new OpenFileDialog
             {
-                Title = "Pick the icon to watch for",
+                Title = "Select icon image",
                 Filter = "Images (*.png;*.bmp;*.jpg;*.jpeg;*.gif)|*.png;*.bmp;*.jpg;*.jpeg;*.gif|All files (*.*)|*.*",
             })
             {
@@ -1009,7 +1071,7 @@ namespace AutoClicker
                 }
                 catch (Exception ex)
                 {
-                    MessageBox.Show(this, "Couldn't use that picture: " + ex.Message, AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(this, "Couldn't use image: " + ex.Message, AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             }
         }
@@ -1023,12 +1085,12 @@ namespace AutoClicker
             try
             {
                 Bitmap unused;
-                var r = ScreenPicker.Pick(this, "Drag a box over the part of the screen where the icon shows up.", false, out unused);
+                var r = ScreenPicker.Pick(this, "Drag over search area", false, out unused);
                 if (r.IsEmpty) return;
                 m.AreaX = r.X; m.AreaY = r.Y; m.AreaWidth = r.Width; m.AreaHeight = r.Height;
                 AfterImageEdit();
             }
-            finally { _watcher.Paused = false; }
+            finally { _watcher.Paused = false; _watcher.Wake(); }
         }
 
         // ───────────────────────────── Key capture ─────────────────────────────
@@ -1040,9 +1102,8 @@ namespace AutoClicker
             _engine.StopAll();
             _capture = target;
             var b = target == CaptureTarget.Toggle ? _toggleButton : _outputButton;
-            b.Primary = true;
-            b.Text = "Press a key or mouse button (Esc to cancel)";
-            b.Invalidate();
+            b.Style = ButtonStyle.Primary;
+            b.Text = "Press any key (Esc cancels)";
         }
 
         private void EndCapture(int vk, CaptureTarget target = CaptureTarget.None)
@@ -1052,7 +1113,7 @@ namespace AutoClicker
             if (target == CaptureTarget.Toggle && vk != 0 && CurrentProfile != null)
             {
                 CurrentProfile.ToggleKey = vk;
-                CurrentProfile.Sync(); // it's the trigger of every key macro in the profile
+                CurrentProfile.Sync();
                 FillProfileCombo();
                 RefreshBars();
                 ScheduleSave();
@@ -1062,9 +1123,7 @@ namespace AutoClicker
                 if (target == CaptureTarget.Output) m.OutputKey = vk;
                 ScheduleSave();
             }
-            _outputButton.Primary = _toggleButton.Primary = false;
-            _outputButton.Invalidate();
-            _toggleButton.Invalidate();
+            _outputButton.Style = _toggleButton.Style = ButtonStyle.Default;
             RefreshProfileText();
             RefreshEditorText();
             _list.Invalidate();
@@ -1077,11 +1136,10 @@ namespace AutoClicker
 
         // ───────────────────────────── Profiles ─────────────────────────────
 
-        private static string ProfileLabel(Profile p) => string.IsNullOrWhiteSpace(p.Name) ? "(no name)" : p.Name;
+        private static string ProfileLabel(Profile p) => string.IsNullOrWhiteSpace(p.Name) ? "Untitled" : p.Name;
 
         private static bool AppsOverlap(string a, string b) => string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b) || Macro.SameApp(a, b);
 
-        /// <summary>A profile in the pickers, showing whether it is off and its master key.</summary>
         private sealed class ProfileItem
         {
             public string Text;
@@ -1091,8 +1149,8 @@ namespace AutoClicker
         private string ProfileItemText(Profile p)
         {
             string t = ProfileLabel(p);
-            if (!_engine.ProfileOn(p.Id)) t += "  (off)";
-            if (p.ToggleKey != 0) t += "  ·  " + KeyNames.Name(p.ToggleKey);
+            if (!_engine.ProfileOn(p.Id)) t += " (off)";
+            if (p.ToggleKey != 0) t += " · " + KeyNames.Name(p.ToggleKey);
             return t;
         }
 
@@ -1112,7 +1170,6 @@ namespace AutoClicker
             _deleteProfileButton.Enabled = _settings.Profiles.Count > 1;
         }
 
-        /// <summary>Fills the "In profile" picker of the macro editor.</summary>
         private void FillMoveList()
         {
             bool wasLoading = _loading;
@@ -1128,7 +1185,6 @@ namespace AutoClicker
             finally { _loading = wasLoading; }
         }
 
-        /// <summary>Shows a profile: its settings at the top of the editor and its macros in the list.</summary>
         private void LoadProfile(int index)
         {
             CancelCapture();
@@ -1162,7 +1218,11 @@ namespace AutoClicker
             p.BarLocked = _barLocked.Checked;
             var app = _app.SelectedItem as AppItem;
             if (app != null) p.AppName = app.Name ?? "";
-            if (_profileOn.Checked != _engine.ProfileOn(p.Id)) _engine.SetProfileOn(p.Id, _profileOn.Checked);
+            if (_profileOn.Checked != _engine.ProfileOn(p.Id))
+            {
+                _engine.SetProfileOn(p.Id, _profileOn.Checked);
+                _watcher.Wake();
+            }
             p.Enabled = _profileOn.Checked;
             AfterProfileEdit();
         }
@@ -1171,7 +1231,7 @@ namespace AutoClicker
         {
             var p = CurrentProfile;
             if (p == null) return;
-            p.Sync(); // macros take the profile's app straight away
+            p.Sync();
             FillProfileCombo();
             RefreshProfileText();
             RefreshEditorText();
@@ -1185,54 +1245,30 @@ namespace AutoClicker
             var p = CurrentProfile;
             if (p == null) return;
             if (_capture != CaptureTarget.Toggle)
-                _toggleButton.Text = p.ToggleKey == 0 ? "Click, then press a key or mouse button" : KeyNames.Name(p.ToggleKey);
+                _toggleButton.Text = p.ToggleKey == 0 ? "Click to bind" : KeyNames.Name(p.ToggleKey);
             _toggleClearButton.Enabled = p.ToggleKey != 0;
-            _beep.Visible = p.ToggleKey != 0;
-            _beep.Enabled = _settings.Beeps;
-            _beep.Text = _settings.Beeps ? "Beep when the master key switches it on or off" : "Beep when the master key switches it (beeps are off in Settings)";
-            _showBar.Enabled = _settings.ShowBars;
-            _showBar.Text = _settings.ShowBars ? "Show an ON/OFF bar on screen (drag it to move it)" : "Show an ON/OFF bar on screen (bars are off in Settings)";
             SetRowVisible(_barLabel, _barRow, p.ToggleKey != 0);
+            _beep.Enabled = _settings.Beeps;
+            _showBar.Enabled = _settings.ShowBars;
             _barLocked.Enabled = p.ShowBar && _settings.ShowBars;
 
-            int keyMacros = p.Macros.Count(m => m.Source == TriggerSource.Key);
-            int imageMacros = p.Macros.Count(m => m.Source == TriggerSource.Image);
-            var help = new List<string>();
-            if (p.ToggleKey != 0)
-            {
-                string key = KeyNames.Name(p.ToggleKey);
-                var parts = new List<string>();
-                if (keyMacros > 0) parts.Add("starts " + (keyMacros == 1 ? "its key macro" : "all " + keyMacros + " key macros"));
-                if (imageMacros > 0) parts.Add("starts watching for " + (imageMacros == 1 ? "its image" : "its " + imageMacros + " images"));
-                help.Add("The master key is the one key for this profile. Press " + key + (p.HasApp ? " while " + p.AppName + " is in front" : " in any app") +
-                         " to switch the profile on" + (parts.Count > 0 ? ", which " + string.Join(" and ", parts) : "") +
-                         ". Press it again to switch everything off. The key itself doesn't reach the app.");
-            }
-            else
-                help.Add("Set a master key: one key that switches this profile on (starting its macros) and off again." +
-                         (keyMacros > 0 ? " Key macros can't start without it." : ""));
-            help.Add(p.HasApp
-                ? "Every macro in this profile only works while " + p.AppName + " is the active window."
-                : "The macros in this profile work in every app. Pick an app to limit them to it.");
-            _profileHelp.Text = string.Join("\n", help);
-
-            var warnings = new List<string>();
+            string warn = null;
             if (p.ToggleKey != 0)
             {
                 foreach (var other in _settings.Profiles)
                     if (other != p && other.ToggleKey == p.ToggleKey && AppsOverlap(other.AppName, p.AppName))
-                    { warnings.Add("\"" + ProfileLabel(other) + "\" uses the same master key, so both switch together."); break; }
+                    { warn = "Shared master key with \"" + ProfileLabel(other) + "\"."; break; }
             }
-            _profileWarning.Text = string.Join("\n", warnings);
-            _profileWarning.Visible = warnings.Count > 0;
+            _profileWarning.Text = warn ?? "";
+            _profileWarning.Visible = warn != null;
         }
 
-        /// <summary>The master key flipped a profile (already applied in the engine). Show it, save it, beep.</summary>
         private void OnProfileToggled(string id, bool on)
         {
             var p = _settings.Profiles.Find(x => x.Id == id);
             if (p == null) return;
             p.Enabled = on;
+            _watcher.Wake();
             if (p.Beep && _settings.Beeps)
                 System.Threading.ThreadPool.QueueUserWorkItem(_ => { try { Console.Beep(on ? 1320 : 660, 90); } catch { } });
             if (p == CurrentProfile)
@@ -1243,10 +1279,9 @@ namespace AutoClicker
             FillProfileCombo();
             RefreshBars();
             ScheduleSave();
-            UpdateStatus();
+            UpdateStatus(Visible && WindowState != FormWindowState.Minimized);
         }
 
-        /// <summary>Copies the live on/off state of each profile (the key may have flipped it) into the settings.</summary>
         private void KeepProfileStates()
         {
             foreach (var p in _settings.Profiles) p.Enabled = _engine.ProfileOn(p.Id);
@@ -1270,17 +1305,17 @@ namespace AutoClicker
             var p = CurrentProfile;
             if (p == null || _settings.Profiles.Count <= 1) return;
             string what = p.Macros.Count == 0 ? "" : (p.Macros.Count == 1 ? " and its macro" : " and its " + p.Macros.Count + " macros");
-            var answer = MessageBox.Show(this, "Delete the profile \"" + ProfileLabel(p) + "\"" + what + "?", AppInfo.Name, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            var answer = MessageBox.Show(this, "Delete profile \"" + ProfileLabel(p) + "\"" + what + "?", AppInfo.Name, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (answer != DialogResult.Yes) return;
             int i = _profileIndex;
             _settings.Profiles.RemoveAt(i);
             foreach (var m in p.Macros) DeleteUnusedImage(m.ImagePath);
             _engine.SetProfiles(_settings.Profiles);
+            _watcher.Wake();
             LoadProfile(Math.Max(0, i - 1));
             ScheduleSave();
         }
 
-        /// <summary>"In profile" changed: moves the macro to that profile and follows it there.</summary>
         private void MoveSelectedToProfile()
         {
             if (_loading) return;
@@ -1308,15 +1343,17 @@ namespace AutoClicker
         {
             KeepProfileStates();
             _engine.SetProfiles(_settings.Profiles);
+            _watcher.Wake();
             _settings.MacrosOn = _engine.On;
             try { _settings.Save(_settingsPath); _saveError = null; }
-            catch (Exception ex) { _saveError = "Could not save settings: " + ex.Message; }
-            UpdateStatus();
+            catch (Exception ex) { _saveError = "Save failed: " + ex.Message; }
+            UpdateStatus(Visible && WindowState != FormWindowState.Minimized);
         }
 
         private void SetMaster(bool on)
         {
             _engine.On = on;
+            _watcher.Wake();
             UpdateMaster();
             ScheduleSave();
         }
@@ -1325,33 +1362,28 @@ namespace AutoClicker
         {
             bool on = _engine.On;
             _masterButton.Text = on ? "MACROS ON" : "MACROS OFF";
-            _masterButton.Primary = on;
-            _masterButton.Invalidate();
+            _masterButton.Style = on ? ButtonStyle.Success : ButtonStyle.Default;
+            _header.Invalidate();
             _trayToggle.Checked = on;
             _tray.Text = on ? AppInfo.Name + " (on)" : AppInfo.Name + " (off)";
-            UpdateStatus();
+            UpdateStatus(Visible && WindowState != FormWindowState.Minimized);
             RefreshBars();
         }
 
-        // ───────────────────────────── On-screen ON/OFF bars ─────────────────────────────
+        // ───────────────────────────── On-screen ON/OFF overlays ─────────────────────────────
 
-        /// <summary>
-        /// One bar per profile that has a master key and "Show an ON/OFF bar" ticked. Green while the profile is on
-        /// (and macros are on), red while off. Shown while the profile's app is in front, or while Curad's window is
-        /// open so the bar can be placed. Cheap to call often: bars only repaint when their state changes.
-        /// </summary>
         private void RefreshBars()
         {
             if (_bars == null || _engine == null) return;
             bool editorOpen = Visible && WindowState != FormWindowState.Minimized;
             string front = null;
             bool frontRead = false;
-            var keep = new HashSet<string>();
+            _barKeep.Clear();
             for (int i = 0; i < _settings.Profiles.Count; i++)
             {
                 var p = _settings.Profiles[i];
                 if (!_settings.ShowBars || !p.ShowBar || p.ToggleKey == 0) continue;
-                keep.Add(p.Id);
+                _barKeep.Add(p.Id);
                 StatusBar bar;
                 if (!_bars.TryGetValue(p.Id, out bar))
                 {
@@ -1372,10 +1404,19 @@ namespace AutoClicker
                 if (show && !bar.Visible) bar.Show();
                 else if (!show && bar.Visible) bar.Hide();
             }
-            foreach (var id in new List<string>(_bars.Keys))
-                if (!keep.Contains(id)) { _bars[id].Close(); _bars[id].Dispose(); _bars.Remove(id); }
-            // Some games put themselves above other topmost windows: put the bars back on top every second or so.
-            if (++_barTicks % 4 == 0)
+            if (_bars.Count > _barKeep.Count)
+            {
+                _barRemove.Clear();
+                foreach (var id in _bars.Keys)
+                    if (!_barKeep.Contains(id)) _barRemove.Add(id);
+                foreach (var id in _barRemove)
+                {
+                    _bars[id].Close();
+                    _bars[id].Dispose();
+                    _bars.Remove(id);
+                }
+            }
+            if (_bars.Count > 0 && ++_barTicks % 4 == 0)
                 foreach (var b in _bars.Values) b.KeepOnTop();
         }
 
@@ -1388,10 +1429,6 @@ namespace AutoClicker
             ScheduleSave();
         }
 
-        /// <summary>
-        /// Windows silently removes a keyboard hook it thinks is too slow. If input reached Windows but not our
-        /// hook, put the hook back (at most every 5 seconds).
-        /// </summary>
         private void CheckHook()
         {
             if (_hook == null || !_hook.LooksDead() || _clock.ElapsedMilliseconds - _lastHookRestartMs < 5000) return;
@@ -1401,37 +1438,44 @@ namespace AutoClicker
                 _hook.Dispose();
                 _hook = new InputHook(OnInput);
                 _hook.Start();
+                if (_saveError != null && _saveError.StartsWith("Keyboard hook failed:")) _saveError = null;
             }
             catch (Exception ex) { _saveError = "Keyboard hook failed: " + ex.Message; }
         }
 
-        private void UpdateStatus()
+        private void UpdateStatus(bool windowOpen)
         {
-            if (_saveError != null) { _status.Text = _saveError; _status.ForeColor = Theme.Warn; return; }
             string blocked = ForegroundApp.RecentlyBlocked(10 * 60 * 1000);
+            if (blocked != null && !_blockTipShown)
+            {
+                _blockTipShown = true;
+                _tray.ShowBalloonTip(5000, "Blocked by " + blocked,
+                    blocked + " runs as administrator. Restart Curad as administrator to send keys to it.", ToolTipIcon.Warning);
+            }
+            if (!windowOpen) return;
+
+            if (_saveError != null) { SetStatusText(_saveError, Theme.Warn); return; }
             if (blocked != null)
             {
-                if (!_blockTipShown)
-                {
-                    _blockTipShown = true;
-                    _tray.ShowBalloonTip(5000, "Key presses blocked in " + blocked,
-                        blocked + " runs as administrator, so Windows ignores Curad's key presses. Right-click Curad and choose Run as administrator.", ToolTipIcon.Warning);
-                }
-                _status.Text = blocked + " runs as administrator, so Windows blocked Curad's key presses. Right-click Curad > Run as administrator.";
-                _status.ForeColor = Theme.Warn;
+                SetStatusText(blocked + " is elevated — run Curad as administrator.", Theme.Warn);
                 return;
             }
             int playing = _engine.PlayingCount;
-            string s = _engine.On ? "Macros are on" : "Macros are off: master keys work normally";
+            string s = _engine.On ? "Ready" : "Macros off";
             if (_engine.On)
             {
                 var off = new List<string>();
                 foreach (var p in _settings.Profiles) if (!_engine.ProfileOn(p.Id)) off.Add(ProfileLabel(p));
-                if (off.Count > 0) s += "   ·   Off: " + string.Join(", ", off);
+                if (off.Count > 0) s += " · Off: " + string.Join(", ", off);
             }
-            if (playing > 0) s += "   ·   " + playing + " playing";
-            _status.Text = s;
-            _status.ForeColor = playing > 0 ? Theme.Good : Theme.Dim;
+            if (playing > 0) s += " · " + playing + " playing";
+            SetStatusText(s, playing > 0 ? Theme.Good : Theme.Dim);
+        }
+
+        private void SetStatusText(string text, Color color)
+        {
+            if (_status.Text != text) _status.Text = text;
+            if (_status.ForeColor != color) _status.ForeColor = color;
         }
 
         // ───────────────────────────── Window and tray ─────────────────────────────
@@ -1446,18 +1490,17 @@ namespace AutoClicker
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             if (!_exiting && e.CloseReason == CloseReason.UserClosing && !_settings.CloseToTray)
-                _exiting = true; // Settings: closing the window exits Curad completely
+                _exiting = true;
             if (!_exiting && e.CloseReason == CloseReason.UserClosing)
             {
-                // The X button hides to the tray so macros keep working.
                 e.Cancel = true;
                 CancelCapture();
                 Hide();
                 if (!_trayTipShown)
                 {
                     _trayTipShown = true;
-                    _tray.ShowBalloonTip(3000, AppInfo.Name + " is still running",
-                        "Your macros keep working. Right-click the tray icon to turn them off or exit.", ToolTipIcon.Info);
+                    _tray.ShowBalloonTip(2500, AppInfo.Name + " minimized to tray",
+                        "Right-click the tray icon to toggle or exit.", ToolTipIcon.Info);
                 }
                 return;
             }
@@ -1489,20 +1532,24 @@ namespace AutoClicker
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
-            Changed(); // keep a number that was typed but not confirmed yet
-            _saveTimer.Stop();
-            _statusTimer.Stop();
-            _pickAppTimer.Stop();
+            Changed(); // commit any typed NumericUpDown value before saving
+            _saveTimer.Stop(); _saveTimer.Dispose();
+            _statusTimer.Stop(); _statusTimer.Dispose();
+            _pickAppTimer.Stop(); _pickAppTimer.Dispose();
             foreach (var b in _bars.Values) { b.Close(); b.Dispose(); }
             _bars.Clear();
-            _hook.Dispose();
+            _hook?.Dispose();
             _watcher.Dispose();
             _engine.StopAll();
             _engine.WaitAllIdle(1000);
-            _sender.ReleaseAll(); // a long "hold" may still be down: never leave a key stuck
+            _sender.ReleaseAll();
             ApplyAndSaveQuietly();
+            if (_preview.Image != null) { _preview.Image.Dispose(); _preview.Image = null; }
             _tray.Visible = false;
             _tray.Dispose();
+            _trayMenu?.Dispose();
+            _ownIcon?.Dispose();
+            _ownIcon = null;
             base.OnFormClosed(e);
         }
 

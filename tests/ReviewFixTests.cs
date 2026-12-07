@@ -120,6 +120,69 @@ public class ReviewFixTests
         Assert.Equal(own, back.ImagePath);
         Assert.True(back.Tolerant && back.AnySize && back.FastCapture);
     }
+
+    [Fact]
+    public void MasterKey_IgnoresOsAutoRepeat_SoWhileHeldAndToggleStayStable()
+    {
+        var o = new FakeOutput();
+        var e = new MacroEngine(o);
+        var p = new Profile { Name = "p", ToggleKey = 0x77, Enabled = false };
+        p.Macros.Add(new Macro { Name = "hold", OutputKey = 0x45, Mode = PlaybackMode.WhileHeld, DelayMs = 30, HoldMs = 2 });
+        e.SetProfiles(new[] { p });
+        int toggleEvents = 0;
+        e.ProfileToggled += (_, __) => toggleEvents++;
+
+        // First down turns profile on and starts WhileHeld; OS repeats while held must be blocked without re-toggling.
+        Assert.True(e.HandleInput(0x77, true));
+        Assert.True(e.HandleInput(0x77, true));
+        Assert.True(e.HandleInput(0x77, true));
+        Assert.True(e.HandleInput(0x77, true));
+        Assert.True(e.ProfileOn(p.Id));
+        Assert.Equal(1, toggleEvents);
+        Thread.Sleep(110);
+        Assert.True(o.Presses >= 2);
+
+        // Releasing stops WhileHeld cleanly; next distinct tap turns profile off.
+        Assert.True(e.HandleInput(0x77, false));
+        e.WaitAllIdle(2000);
+        Assert.Equal(0, e.PlayingCount);
+        Assert.True(o.AllReleased);
+
+        Assert.True(e.HandleInput(0x77, true));
+        Assert.True(e.HandleInput(0x77, false));
+        Assert.False(e.ProfileOn(p.Id));
+        Assert.Equal(2, toggleEvents);
+    }
+
+    [Fact]
+    public void RapidStartStopAndRetire_NeverThrowsOrLeaksPlayingState()
+    {
+        var o = new SharedOutput();
+        var e = new MacroEngine(o);
+        for (int round = 0; round < 15; round++)
+        {
+            var m = new Macro { Name = "r" + round, TriggerKey = 0x75, OutputKey = 0x45, Mode = PlaybackMode.Toggle, DelayMs = 15, HoldMs = 2 };
+            e.SetMacros(new[] { m });
+            e.HandleInput(0x75, true);
+            e.HandleInput(0x75, false);
+            Thread.Sleep(5);
+            e.HandleInput(0x75, true);
+            e.HandleInput(0x75, false);
+        }
+        e.SetMacros(new Macro[0]);
+        e.WaitAllIdle(2000);
+        Assert.Equal(0, e.PlayingCount);
+        Assert.True(o.AllReleased);
+    }
+
+    [Fact]
+    public void SameApp_FastPathMatchesCleanedNames()
+    {
+        Assert.True(Macro.SameApp("Diablo IV.exe", "diablo iv.EXE"));
+        Assert.False(Macro.SameApp("game.exe", "other.exe"));
+        Assert.True(Macro.SameApp("  C:\\Games\\game.exe ", "game"));
+        Assert.False(Macro.SameApp("", "game.exe"));
+    }
 }
 
 public class MatcherOptionTests
@@ -202,5 +265,44 @@ public class MatcherOptionTests
         Assert.True(r.Found);
         Assert.Equal(50, r.X); Assert.Equal(50, r.Y);
         Assert.Equal(icon.Width, r.Width);
+    }
+
+    [Fact]
+    public void SmallIcon_Factor1_FindsExactSpotAcrossReusedBuffers()
+    {
+        // 16x16 icon forces Factor == 1 (full-resolution scan path).
+        var smallIcon = Icon().Resize(16, 16);
+        var t = new MatchTemplate(smallIcon);
+        var screenA = Scene(640, 480, 31);
+        Paste(screenA, smallIcon, 412, 233);
+        var screenB = Scene(800, 600, 32);
+        Paste(screenB, smallIcon, 55, 490);
+
+        var ra = ImageMatcher.Find(screenA, t, 0.95);
+        Assert.True(ra.Found);
+        Assert.Equal(412, ra.X);
+        Assert.Equal(233, ra.Y);
+
+        var rb = ImageMatcher.Find(screenB, t, 0.95);
+        Assert.True(rb.Found);
+        Assert.Equal(55, rb.X);
+        Assert.Equal(490, rb.Y);
+    }
+
+    [Fact]
+    public void FindAny_ReusesDownscaleAndSatAcrossSameFactorScales()
+    {
+        // 50x50 icon at 1.0 and 1.1 both produce Factor == 5; verify second scale matches cleanly.
+        var baseIcon = Icon().Resize(50, 50);
+        var scaled11 = baseIcon.Resize(55, 55);
+        var screen = Scene(1000, 700, 41);
+        Paste(screen, scaled11, 320, 180);
+
+        var templates = new[] { new MatchTemplate(baseIcon), new MatchTemplate(scaled11) };
+        var r = ImageMatcher.FindAny(screen, templates, 0.90);
+        Assert.True(r.Found);
+        Assert.InRange(r.X, 319, 321);
+        Assert.InRange(r.Y, 179, 181);
+        Assert.Equal(55, r.Width);
     }
 }

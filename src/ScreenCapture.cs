@@ -12,6 +12,8 @@ namespace AutoClicker
     /// </summary>
     internal sealed unsafe class LockedBitmap : IPixelSource, IDisposable
     {
+        [ThreadStatic] private static int[] _rowR, _rowG, _rowB;
+
         private readonly Bitmap _bmp;
         private BitmapData _data;
         private readonly int* _scan;
@@ -33,12 +35,25 @@ namespace AutoClicker
         public PixelImage Crop(int x, int y, int w, int h, int[] reuse)
         {
             var px = reuse != null && reuse.Length >= w * h ? reuse : new int[w * h];
-            for (int row = 0; row < h; row++)
-                Marshal.Copy((IntPtr)(_scan + (y + row) * _stride + x), px, row * w, w);
+            fixed (int* dst = px)
+            {
+                long rowBytes = (long)w * 4;
+                for (int row = 0; row < h; row++)
+                    Buffer.MemoryCopy(_scan + (y + row) * _stride + x, dst + row * w, rowBytes, rowBytes);
+            }
             return new PixelImage(w, h, px);
         }
 
-        /// <summary>Same averaging as <see cref="PixelImage.Downscale(int, int[])"/>, read straight from the bitmap.</summary>
+        private static int[] EnsureRow(ref int[] buf, int w)
+        {
+            if (buf == null || buf.Length < w) buf = new int[w];
+            return buf;
+        }
+
+        /// <summary>
+        /// Same averaging as <see cref="PixelImage.Downscale(int, int[])"/>, read straight from the bitmap.
+        /// Skips alpha since screen captures are opaque and the matcher only compares RGB.
+        /// </summary>
         public PixelImage Downscale(int f, int[] reuse)
         {
             if (f <= 1) return Crop(0, 0, Width, Height, reuse);
@@ -48,28 +63,33 @@ namespace AutoClicker
             int per = (f + step - 1) / step;
             int n = per * per;
             var outPx = reuse != null && reuse.Length >= w * h ? reuse : new int[w * h];
-            var a = new int[w]; var r = new int[w]; var g = new int[w]; var b = new int[w];
-            for (int y = 0; y < h; y++)
+            var r = EnsureRow(ref _rowR, w);
+            var g = EnsureRow(ref _rowG, w);
+            var b = EnsureRow(ref _rowB, w);
+            fixed (int* pOut = outPx, pR = r, pG = g, pB = b)
             {
-                Array.Clear(a, 0, w); Array.Clear(r, 0, w); Array.Clear(g, 0, w); Array.Clear(b, 0, w);
-                for (int yy = 0; yy < f; yy += step)
+                for (int y = 0; y < h; y++)
                 {
-                    int* row = _scan + (y * f + yy) * _stride;
-                    for (int x = 0; x < w; x++)
+                    Array.Clear(r, 0, w); Array.Clear(g, 0, w); Array.Clear(b, 0, w);
+                    for (int yy = 0; yy < f; yy += step)
                     {
-                        int* p = row + x * f;
-                        int sa = 0, sr = 0, sg = 0, sb = 0;
-                        for (int xx = 0; xx < f; xx += step)
+                        int* row = _scan + (y * f + yy) * _stride;
+                        for (int x = 0; x < w; x++)
                         {
-                            int c = p[xx];
-                            sa += (c >> 24) & 0xFF; sr += (c >> 16) & 0xFF; sg += (c >> 8) & 0xFF; sb += c & 0xFF;
+                            int* p = row + x * f;
+                            int sr = 0, sg = 0, sb = 0;
+                            for (int xx = 0; xx < f; xx += step)
+                            {
+                                int c = p[xx];
+                                sr += (c >> 16) & 0xFF; sg += (c >> 8) & 0xFF; sb += c & 0xFF;
+                            }
+                            pR[x] += sr; pG[x] += sg; pB[x] += sb;
                         }
-                        a[x] += sa; r[x] += sr; g[x] += sg; b[x] += sb;
                     }
+                    int* dst = pOut + y * w;
+                    for (int x = 0; x < w; x++)
+                        dst[x] = unchecked((int)0xFF000000) | ((pR[x] / n) << 16) | ((pG[x] / n) << 8) | (pB[x] / n);
                 }
-                int o = y * w;
-                for (int x = 0; x < w; x++)
-                    outPx[o + x] = ((a[x] / n) << 24) | ((r[x] / n) << 16) | ((g[x] / n) << 8) | (b[x] / n);
             }
             return new PixelImage(w, h, outPx);
         }
@@ -85,10 +105,10 @@ namespace AutoClicker
     /// <summary>
     /// Screen capture with DXGI Desktop Duplication (Windows 8 and later). Much cheaper than GDI on big screens
     /// and sees more fullscreen games. Plain COM calls by vtable slot, so no extra libraries. Anything it can't
-    /// handle (rotated screens, an area spanning two monitors, lost access) returns false, and the caller falls
-    /// back to the normal GDI capture.
+    /// handle (rotated/HDR screens, an area spanning two monitors, lost access) returns false, and the caller
+    /// falls back to the normal GDI capture.
     /// </summary>
-    internal sealed class DxgiCapture : IDisposable
+    internal sealed unsafe class DxgiCapture : IDisposable
     {
         private sealed class Output
         {
@@ -96,6 +116,13 @@ namespace AutoClicker
             public IntPtr Device, Context, Dup, Staging;
             public int Width, Height;
             public bool HasFrame;
+            public ulong FrameSeq;
+            // Cached COM vtable delegates so hot frames don't marshal function pointers per call.
+            public AcquireNextFrameFn AcquireNextFrame;
+            public ReleaseFrameFn ReleaseFrame;
+            public CopyResourceFn CopyResource;
+            public MapFn Map;
+            public UnmapFn Unmap;
         }
 
         private readonly List<Output> _outputs = new List<Output>();
@@ -188,34 +215,42 @@ namespace AutoClicker
                     IntPtr output;
                     int hr = Slot<EnumFn>(adapter, 7)(adapter, oi, out output); // IDXGIAdapter::EnumOutputs
                     if (hr == DXGI_ERROR_NOT_FOUND) break;
-                    Check(hr, "EnumOutputs");
+                    if (hr < 0) break;
                     IntPtr output1 = IntPtr.Zero;
                     try
                     {
                         // DXGI_OUTPUT_DESC: WCHAR DeviceName[32]; RECT DesktopCoordinates; BOOL AttachedToDesktop; ...
-                        Check(Slot<GetDescFn>(output, 7)(output, desc), "IDXGIOutput::GetDesc");
+                        if (Slot<GetDescFn>(output, 7)(output, desc) < 0) continue;
                         int left = Marshal.ReadInt32(desc, 64), top = Marshal.ReadInt32(desc, 68);
                         int right = Marshal.ReadInt32(desc, 72), bottom = Marshal.ReadInt32(desc, 76);
                         bool attached = Marshal.ReadInt32(desc, 80) != 0;
                         if (!attached) continue;
 
-                        Check(Slot<QueryInterfaceFn>(output, 0)(output, ref IID_IDXGIOutput1, out output1), "QueryInterface(IDXGIOutput1)");
+                        if (Slot<QueryInterfaceFn>(output, 0)(output, ref IID_IDXGIOutput1, out output1) < 0) continue;
                         if (device == IntPtr.Zero)
                         {
                             int level;
                             // D3D_DRIVER_TYPE_UNKNOWN (0) with an explicit adapter; BGRA support flag; SDK version 7.
-                            Check(D3D11CreateDevice(adapter, 0, IntPtr.Zero, 0x20, IntPtr.Zero, 0, 7, out device, out level, out context), "D3D11CreateDevice");
+                            if (D3D11CreateDevice(adapter, 0, IntPtr.Zero, 0x20, IntPtr.Zero, 0, 7, out device, out level, out context) < 0)
+                                break;
                             _devices.Add(device);
                             _devices.Add(context);
                         }
                         IntPtr dup;
-                        Check(Slot<DuplicateOutputFn>(output1, 22)(output1, device, out dup), "DuplicateOutput");
+                        // Skip outputs that can't be duplicated (e.g. indirect/protected) instead of failing all monitors.
+                        if (Slot<DuplicateOutputFn>(output1, 22)(output1, device, out dup) < 0) continue;
 
-                        // DXGI_OUTDUPL_DESC: DXGI_MODE_DESC (Width, Height, RefreshRate x2, Format, ScanlineOrdering, Scaling), Rotation, ...
-                        Check(Slot<GetDescFn>(dup, 7)(dup, desc), "IDXGIOutputDuplication::GetDesc");
+                        // DXGI_OUTDUPL_DESC: DXGI_MODE_DESC (Width[0], Height[4], RefreshRate[8..15], Format[16], Scanline[20], Scaling[24]), Rotation[28]
+                        if (Slot<GetDescFn>(dup, 7)(dup, desc) < 0) { Release(dup); continue; }
                         int w = Marshal.ReadInt32(desc, 0), h = Marshal.ReadInt32(desc, 4);
+                        uint format = (uint)Marshal.ReadInt32(desc, 16);
                         int rotation = Marshal.ReadInt32(desc, 28);
-                        if (rotation > 1 || w != right - left || h != bottom - top) { Release(dup); continue; } // rotated or scaled: leave to GDI
+                        // Rotated, scaled, or HDR/10-bit surfaces: leave to GDI so CopyResource never produces black frames.
+                        if (format != DXGI_FORMAT_B8G8R8A8_UNORM || rotation > 1 || w != right - left || h != bottom - top)
+                        {
+                            Release(dup);
+                            continue;
+                        }
 
                         var td = new TEXTURE2D_DESC
                         {
@@ -223,15 +258,24 @@ namespace AutoClicker
                             SampleCount = 1, SampleQuality = 0, Usage = 3 /* STAGING */, BindFlags = 0, CPUAccessFlags = 0x20000 /* READ */, MiscFlags = 0,
                         };
                         IntPtr staging;
-                        int thr = Slot<CreateTexture2DFn>(device, 5)(device, ref td, IntPtr.Zero, out staging);
-                        if (thr < 0) { Release(dup); Check(thr, "CreateTexture2D"); }
+                        if (Slot<CreateTexture2DFn>(device, 5)(device, ref td, IntPtr.Zero, out staging) < 0)
+                        {
+                            Release(dup);
+                            continue;
+                        }
 
                         _outputs.Add(new Output
                         {
                             Bounds = Rectangle.FromLTRB(left, top, right, bottom),
                             Device = device, Context = context, Dup = dup, Staging = staging, Width = w, Height = h,
+                            AcquireNextFrame = Slot<AcquireNextFrameFn>(dup, 8),
+                            ReleaseFrame = Slot<ReleaseFrameFn>(dup, 14),
+                            CopyResource = Slot<CopyResourceFn>(context, 47),
+                            Map = Slot<MapFn>(context, 14),
+                            Unmap = Slot<UnmapFn>(context, 15),
                         });
                     }
+                    catch { /* keep trying remaining outputs */ }
                     finally
                     {
                         Release(output1);
@@ -242,8 +286,12 @@ namespace AutoClicker
             finally { Marshal.FreeHGlobal(desc); }
         }
 
-        /// <summary>Copies <paramref name="area"/> of the screen into <paramref name="into"/> (same size). False = use GDI instead.</summary>
-        public bool TryCapture(Rectangle area, Bitmap into)
+        /// <summary>
+        /// Copies <paramref name="area"/> of the screen into <paramref name="into"/> (same size).
+        /// Uses <paramref name="bufferSeq"/> to skip copying when the monitor frame has not changed.
+        /// False = use GDI instead.
+        /// </summary>
+        public bool TryCapture(Rectangle area, Bitmap into, ref ulong bufferSeq)
         {
             if (!_ready)
             {
@@ -265,66 +313,84 @@ namespace AutoClicker
             try
             {
                 IntPtr resource;
-                var info = Marshal.AllocHGlobal(64); // DXGI_OUTDUPL_FRAME_INFO
-                int hr;
-                try { hr = Slot<AcquireNextFrameFn>(o.Dup, 8)(o.Dup, o.HasFrame ? 0u : 100u, info, out resource); }
-                finally { Marshal.FreeHGlobal(info); }
+                byte* info = stackalloc byte[64]; // DXGI_OUTDUPL_FRAME_INFO (48 bytes on x64)
+                int hr = o.AcquireNextFrame(o.Dup, o.HasFrame ? 0u : 100u, (IntPtr)info, out resource);
 
                 if (hr == DXGI_ERROR_ACCESS_LOST)
                 {
                     // Resolution change, UAC prompt, fullscreen switch...: rebuild on a later call.
                     LastError = "screen access lost (display change); reconnecting";
                     ReleaseAll();
+                    bufferSeq = 0;
                     return false;
                 }
                 if (hr == DXGI_ERROR_WAIT_TIMEOUT)
                 {
                     if (!o.HasFrame) return false; // nothing yet
-                    // Nothing changed on screen: the staging copy still holds the latest picture.
+                    // Nothing changed on screen: if the caller's bitmap already holds this exact frame, skip Map+copy.
+                    if (bufferSeq != 0 && bufferSeq == o.FrameSeq) return true;
                 }
                 else
                 {
                     Check(hr, "AcquireNextFrame");
+                    long lastPresent = *(long*)info;
                     try
                     {
-                        IntPtr tex;
-                        Check(Slot<QueryInterfaceFn>(resource, 0)(resource, ref IID_ID3D11Texture2D, out tex), "QueryInterface(ID3D11Texture2D)");
-                        Slot<CopyResourceFn>(o.Context, 47)(o.Context, o.Staging, tex); // ID3D11DeviceContext::CopyResource
-                        Release(tex);
-                        o.HasFrame = true;
+                        if (lastPresent != 0)
+                        {
+                            IntPtr tex = IntPtr.Zero;
+                            try
+                            {
+                                Check(Slot<QueryInterfaceFn>(resource, 0)(resource, ref IID_ID3D11Texture2D, out tex), "QueryInterface(ID3D11Texture2D)");
+                                o.CopyResource(o.Context, o.Staging, tex);
+                                o.HasFrame = true;
+                                o.FrameSeq++;
+                            }
+                            finally { Release(tex); }
+                        }
                     }
                     finally
                     {
                         Release(resource);
-                        Slot<ReleaseFrameFn>(o.Dup, 14)(o.Dup);
+                        o.ReleaseFrame(o.Dup);
                     }
+                    if (!o.HasFrame) return false; // cursor-only initial event before first desktop present
+                    if (bufferSeq != 0 && bufferSeq == o.FrameSeq) return true;
                 }
 
                 MAPPED_SUBRESOURCE map;
-                Check(Slot<MapFn>(o.Context, 14)(o.Context, o.Staging, 0, 1 /* READ */, 0, out map), "Map");
+                Check(o.Map(o.Context, o.Staging, 0, 1 /* READ */, 0, out map), "Map");
                 try
                 {
                     var data = into.LockBits(new Rectangle(0, 0, area.Width, area.Height), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
                     try
                     {
                         int dx = area.X - o.Bounds.X, dy = area.Y - o.Bounds.Y;
-                        var row = new byte[area.Width * 4];
-                        for (int y = 0; y < area.Height; y++)
+                        byte* srcBase = (byte*)map.pData + (long)dy * map.RowPitch + dx * 4L;
+                        byte* dstBase = (byte*)data.Scan0;
+                        long rowBytes = (long)area.Width * 4;
+                        if (dx == 0 && map.RowPitch == (uint)data.Stride && rowBytes == data.Stride)
                         {
-                            IntPtr src = IntPtr.Add(map.pData, (int)((dy + y) * map.RowPitch) + dx * 4);
-                            Marshal.Copy(src, row, 0, row.Length);
-                            Marshal.Copy(row, 0, IntPtr.Add(data.Scan0, y * data.Stride), row.Length);
+                            long total = rowBytes * area.Height;
+                            Buffer.MemoryCopy(srcBase, dstBase, total, total);
                         }
+                        else
+                        {
+                            for (int y = 0; y < area.Height; y++)
+                                Buffer.MemoryCopy(srcBase + (long)y * map.RowPitch, dstBase + (long)y * data.Stride, rowBytes, rowBytes);
+                        }
+                        bufferSeq = o.FrameSeq;
                     }
                     finally { into.UnlockBits(data); }
                 }
-                finally { Slot<UnmapFn>(o.Context, 15)(o.Context, o.Staging, 0); }
+                finally { o.Unmap(o.Context, o.Staging, 0); }
                 return true;
             }
             catch (Exception ex)
             {
                 LastError = ex.Message;
                 ReleaseAll();
+                bufferSeq = 0;
                 return false;
             }
         }

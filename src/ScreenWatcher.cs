@@ -4,10 +4,10 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
-using System.Linq;
 
 namespace AutoClicker
 {
@@ -17,8 +17,21 @@ namespace AutoClicker
     /// </summary>
     internal sealed class ScreenWatcher : IDisposable
     {
+        private struct FrameKey : IEquatable<FrameKey>
+        {
+            public readonly Rectangle Area;
+            public readonly bool Fast;
+
+            public FrameKey(Rectangle area, bool fast) { Area = area; Fast = fast; }
+            public bool Equals(FrameKey other) => Area == other.Area && Fast == other.Fast;
+            public override bool Equals(object obj) => obj is FrameKey k && Equals(k);
+            public override int GetHashCode() => (Area.GetHashCode() * 397) ^ (Fast ? 1 : 0);
+        }
+
         private readonly MacroEngine _engine;
         private readonly ManualResetEvent _stop = new ManualResetEvent(false);
+        private readonly AutoResetEvent _wake = new AutoResetEvent(false);
+        private readonly WaitHandle[] _waits;
         private readonly object _threadGate = new object();
         private Thread _thread;
         private int _generation;      // bumped on restart, so an old loop knows to quit
@@ -28,7 +41,7 @@ namespace AutoClicker
         private MacroRunner[] _runners;
         private readonly Dictionary<MacroRunner, Entry> _entries = new Dictionary<MacroRunner, Entry>();
         private readonly Dictionary<string, CachedTemplate> _templates = new Dictionary<string, CachedTemplate>(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<Rectangle, CaptureBuffer> _buffers = new Dictionary<Rectangle, CaptureBuffer>();
+        private readonly Dictionary<FrameKey, CaptureBuffer> _buffers = new Dictionary<FrameKey, CaptureBuffer>();
         private readonly Stopwatch _clock = Stopwatch.StartNew();
 
         // Live readout for the editor, by macro id. Replaced whole each round; read on the UI thread.
@@ -39,7 +52,7 @@ namespace AutoClicker
         /// <summary>Set while the editor shows an image macro. When false, no live readout text is built at all.</summary>
         public volatile bool WantStatus;
 
-        /// <summary>The app's own window, blanked out of every capture so its preview never counts as a match.</summary>
+        /// <summary>The app's own window, blanked out of captures only if WDA_EXCLUDEFROMCAPTURE isn't supported.</summary>
         public Rectangle OwnWindow { get { lock (_windowGate) return _ownWindow; } set { lock (_windowGate) _ownWindow = value; } }
         private Rectangle _ownWindow;
         private readonly object _windowGate = new object();
@@ -68,26 +81,38 @@ namespace AutoClicker
             public long CheckedMs;
         }
 
-        /// <summary>Sizes tried when "find it at other sizes" is on, most likely first.</summary>
-        private static readonly double[] OtherSizes = { 1.0, 0.9, 1.1, 0.8, 1.2 };
+        /// <summary>
+        /// Sizes tried when "find it at other sizes" is on. Ordered so 1.0 goes first and adjacent scales
+        /// often share the same coarse downscale factor (reusing the shrunk screen and summed-area table).
+        /// </summary>
+        private static readonly double[] OtherSizes = { 1.0, 1.1, 0.9, 0.8, 1.2 };
 
-        /// <summary>A bitmap and pixel array kept per search area, so checks don't allocate megabytes each time.</summary>
+        /// <summary>A bitmap kept per search area + capture mode, so checks don't allocate megabytes each time.</summary>
         private sealed class CaptureBuffer
         {
             public Bitmap Bitmap;
+            public ulong DxgiSeq;
         }
 
         public ScreenWatcher(MacroEngine engine)
         {
             _engine = engine;
+            _waits = new WaitHandle[] { _stop, _wake };
         }
 
         public void Start() => StartThread();
+
+        /// <summary>Wakes the watcher loop immediately (called after settings/profile/master changes).</summary>
+        public void Wake()
+        {
+            try { if (!_disposed) _wake.Set(); } catch (ObjectDisposedException) { }
+        }
 
         private void StartThread()
         {
             lock (_threadGate)
             {
+                if (_disposed) return;
                 int gen = ++_generation;
                 Interlocked.Exchange(ref _lastBeatMs, _clock.ElapsedMilliseconds);
                 // Normal priority: below-normal threads can be starved for long stretches while a game keeps the CPU busy.
@@ -134,13 +159,18 @@ namespace AutoClicker
                     errorsInARow++;
                     sleep = Math.Min(2000, 100 * errorsInARow);
                 }
-                _stop.WaitOne(Math.Max(5, sleep));
+                if (WaitHandle.WaitAny(_waits, Math.Max(5, sleep)) == 0) break;
             }
             if (gen != Volatile.Read(ref _generation)) return; // replaced by a newer loop; leave cleanup to it
             ReleaseAll();
+            DisposeBuffers();
+            _dxgi.Dispose();
+        }
+
+        private void DisposeBuffers()
+        {
             foreach (var b in _buffers.Values) b.Bitmap.Dispose();
             _buffers.Clear();
-            _dxgi.Dispose();
         }
 
         /// <summary>Checks every image macro that is due. Returns how long to sleep before the next one.</summary>
@@ -149,39 +179,66 @@ namespace AutoClicker
             var runners = _engine.Runners;
             if (!ReferenceEquals(runners, _runners))
             {
-                // The macro list was changed (the engine already stopped every runner). Keep "already seen"
-                // for macros watching the same image, so editing a setting doesn't fire again for an icon
-                // that is still on screen.
-                var old = _runners ?? new MacroRunner[0];
+                // Carry "already seen" state by Macro.Id (not array index) so adding/deleting/moving
+                // unrelated macros never resets or mixes up another image macro's state.
+                var byId = new Dictionary<string, (Macro m, Entry e)>();
+                foreach (var kv in _entries)
+                    if (!string.IsNullOrEmpty(kv.Key.Macro.Id))
+                        byId[kv.Key.Macro.Id] = (kv.Key.Macro, kv.Value);
+
                 var carried = new Dictionary<MacroRunner, Entry>();
-                for (int i = 0; i < runners.Length && i < old.Length; i++)
+                for (int i = 0; i < runners.Length; i++)
                 {
-                    Entry prev;
-                    if (_entries.TryGetValue(old[i], out prev) &&
-                        string.Equals(old[i].Macro.ImagePath, runners[i].Macro.ImagePath, StringComparison.OrdinalIgnoreCase))
-                        carried[runners[i]] = prev;
+                    var r = runners[i];
+                    (Macro m, Entry e) prev;
+                    if (!string.IsNullOrEmpty(r.Macro.Id) && byId.TryGetValue(r.Macro.Id, out prev) &&
+                        string.Equals(prev.m.ImagePath, r.Macro.ImagePath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (prev.m.AreaX != r.Macro.AreaX || prev.m.AreaY != r.Macro.AreaY ||
+                            prev.m.AreaWidth != r.Macro.AreaWidth || prev.m.AreaHeight != r.Macro.AreaHeight)
+                            prev.e.LastHit = Rectangle.Empty;
+                        prev.e.DueMs = 0;
+                        carried[r] = prev.e;
+                    }
                 }
                 _runners = runners;
                 _entries.Clear();
-                foreach (var kv in carried) { kv.Value.DueMs = 0; _entries[kv.Key] = kv.Value; }
+                foreach (var kv in carried) _entries[kv.Key] = kv.Value;
+
+                PruneTemplates(runners);
             }
+
+            // Only prune capture buffers between ticks when no LockedBitmap holds a pointer into them.
+            if (_buffers.Count >= 16) DisposeBuffers();
+
+            bool anyImageMacro = false;
+            for (int i = 0; i < runners.Length; i++)
+                if (runners[i].Macro.Source == TriggerSource.Image) { anyImageMacro = true; break; }
 
             // The live readout is only built while someone is looking at it.
             var status = WantStatus ? new Dictionary<string, string>() : null;
+            if (!anyImageMacro)
+            {
+                ReleaseAll();
+                if (_buffers.Count > 0) DisposeBuffers();
+                _status = status ?? Empty;
+                return 5000; // dormant until Wake()
+            }
+
             if (!_engine.On || Paused)
             {
                 ReleaseAll();
                 if (status != null)
                     foreach (var r0 in runners)
                         if (r0.Macro.Source == TriggerSource.Image)
-                            status[r0.Macro.Id] = Paused ? "Paused while you pick." : "Not watching: macros are off.";
+                            status[r0.Macro.Id] = Paused ? "Paused" : "Macros off";
                 _status = status ?? Empty;
-                return 150;
+                return 2000; // wakes immediately via Wake() when toggled back on
             }
 
             long now = _clock.ElapsedMilliseconds;
-            long nextDue = now + 500;
-            var frames = new Dictionary<string, LockedBitmap>();
+            long nextDue = now + 2000;
+            var frames = new Dictionary<FrameKey, LockedBitmap>();
             try
             {
                 nextDue = CheckAll(runners, status, now, nextDue, frames);
@@ -194,7 +251,18 @@ namespace AutoClicker
             return (int)Math.Max(5, nextDue - _clock.ElapsedMilliseconds);
         }
 
-        private long CheckAll(MacroRunner[] runners, Dictionary<string, string> status, long now, long nextDue, Dictionary<string, LockedBitmap> frames)
+        private void PruneTemplates(MacroRunner[] runners)
+        {
+            if (_templates.Count <= 16) return;
+            var live = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in runners)
+                if (r.Macro.Source == TriggerSource.Image && !string.IsNullOrEmpty(r.Macro.ImagePath))
+                    live.Add(r.Macro.ImagePath + "|" + r.Macro.AnySize);
+            foreach (var k in _templates.Keys.ToList())
+                if (!live.Contains(k)) _templates.Remove(k);
+        }
+
+        private long CheckAll(MacroRunner[] runners, Dictionary<string, string> status, long now, long nextDue, Dictionary<FrameKey, LockedBitmap> frames)
         {
             Rectangle own = OwnWindow;
 
@@ -203,8 +271,8 @@ namespace AutoClicker
                 var r = runners[i];
                 var m = r.Macro;
                 if (m.Source != TriggerSource.Image) continue;
-                if (!m.Enabled) { if (status != null) status[m.Id] = "Not watching: this macro is off."; continue; }
-                if (!m.IsComplete) { if (status != null) status[m.Id] = "Not watching: pick an image and a key to press."; continue; }
+                if (!m.Enabled) { if (status != null) status[m.Id] = "Macro off"; continue; }
+                if (!m.IsComplete) { if (status != null) status[m.Id] = "Set image and output key"; continue; }
 
                 Entry e;
                 if (!_entries.TryGetValue(r, out e)) { e = new Entry(); _entries[r] = e; }
@@ -214,15 +282,15 @@ namespace AutoClicker
                 if (!_engine.ProfileOn(m.ProfileId))
                 {
                     Forget(r, e);
-                    if (status != null) status[m.Id] = "Not watching: this macro's profile is off.";
-                    nextDue = Math.Min(nextDue, now + 250);
+                    if (status != null) status[m.Id] = "Profile off";
+                    nextDue = Math.Min(nextDue, now + 500);
                     continue;
                 }
 
                 // Limited to one app: don't spend time looking while another app is in front.
                 if (!_engine.InTargetApp(m))
                 {
-                    if (status != null) status[m.Id] = "Waiting for " + m.AppName + " to be the active window.";
+                    if (status != null) status[m.Id] = "Waiting for " + m.AppName;
                     nextDue = Math.Min(nextDue, now + 250);
                     continue;
                 }
@@ -246,7 +314,7 @@ namespace AutoClicker
                 Rectangle area = SearchArea(m);
                 if (area.Width < t.MinWidth || area.Height < t.MinHeight)
                 {
-                    if (status != null) status[m.Id] = "The search area is smaller than the image.";
+                    if (status != null) status[m.Id] = "Area smaller than image";
                     continue;
                 }
 
@@ -255,7 +323,6 @@ namespace AutoClicker
                 bool read = false;
 
                 // Look where it was last found first: a small box costs a fraction of a millisecond.
-                // The whole area is still searched regularly, so an icon that shows up somewhere else is found too.
                 if (!e.LastHit.IsEmpty)
                 {
                     int margin = Math.Max(24, Math.Max(t.MaxWidth, t.MaxHeight) / 2);
@@ -271,7 +338,10 @@ namespace AutoClicker
                     }
                 }
                 long fullEvery = Math.Max(m.ScanMs, 600);
-                if (!result.Found && (!read || now - e.LastFullMs >= fullEvery))
+                // If the icon was currently visible and disappeared from LastHit, verify across the whole area
+                // immediately so a moving icon doesn't falsely count as gone and double-fire.
+                bool needFull = !result.Found && (!read || e.Presence.Visible || now - e.LastFullMs >= fullEvery);
+                if (needFull)
                 {
                     var src = Frame(frames, area, own, m.FastCapture);
                     if (src != null)
@@ -282,7 +352,7 @@ namespace AutoClicker
                         if (full.Found || full.Score > result.Score) result = full;
                     }
                 }
-                if (!read) { if (status != null) status[m.Id] = "Can't read the screen right now (locked screen or a Windows prompt?)."; continue; }
+                if (!read) { if (status != null) status[m.Id] = "Screen unavailable"; continue; }
                 if (result.Found) e.LastHit = new Rectangle(result.X, result.Y, result.Width, result.Height);
                 int change = e.Presence.Update(result.Found);
 
@@ -308,13 +378,12 @@ namespace AutoClicker
                 if (e.NeedFire) nextDue = Math.Min(nextDue, now + 20);
 
                 if (status == null) continue;
-                string best = result.Score < 0 ? "under " + Math.Max(50, m.MatchPercent - 12) + "%" : Pct(result.Score);
-                string pressed = e.LastFireMs >= 0 ? " Last press " + Secs(now - e.LastFireMs) + " ago." : "";
+                string best = result.Score < 0 ? "<" + Math.Max(50, m.MatchPercent - 12) + "%" : Pct(result.Score);
+                string pressed = e.LastFireMs >= 0 ? " · pressed " + Secs(now - e.LastFireMs) + " ago" : "";
                 if (e.Presence.Visible)
-                    status[m.Id] = "Seen for " + Secs(now - e.SeenSinceMs) + " (match " + best + ")." + pressed +
-                        (m.RepressMs > 0 && once ? " Presses again if it stays." : " Waiting for it to go away.");
+                    status[m.Id] = "Seen " + Secs(now - e.SeenSinceMs) + " · " + best + pressed;
                 else
-                    status[m.Id] = "Watching. Best match right now: " + best + " (needs " + m.MatchPercent + "%)." + pressed;
+                    status[m.Id] = "Watching · " + best + " / " + m.MatchPercent + "%" + pressed;
             }
 
             return nextDue;
@@ -327,14 +396,14 @@ namespace AutoClicker
             return r;
         }
 
-        /// <summary>One capture per rectangle per round, shared by every macro that looks there.</summary>
-        private LockedBitmap Frame(Dictionary<string, LockedBitmap> frames, Rectangle rect, Rectangle own, bool fast)
+        /// <summary>One capture per rectangle + mode per round, shared by every macro that looks there.</summary>
+        private LockedBitmap Frame(Dictionary<FrameKey, LockedBitmap> frames, Rectangle rect, Rectangle own, bool fast)
         {
-            string key = rect.ToString() + (fast ? "f" : "");
+            var key = new FrameKey(rect, fast);
             LockedBitmap src;
             if (!frames.TryGetValue(key, out src))
             {
-                src = Capture(rect, own, fast);
+                src = Capture(key, own);
                 frames[key] = src;
             }
             return src;
@@ -358,16 +427,19 @@ namespace AutoClicker
 
         private static string Pct(double score) => score < 0 ? "none" : Math.Round(score * 100) + "%";
 
-        private static string Secs(long ms) => ms < 10000 ? (ms / 1000.0).ToString("0.0") + " s" : (ms / 1000) + " s";
+        private static string Secs(long ms) => ms < 10000 ? (ms / 1000.0).ToString("0.0") + "s" : (ms / 1000) + "s";
 
         private void ReleaseAll()
         {
             foreach (var kv in _entries)
+            {
+                kv.Value.NeedFire = false;
                 if (kv.Value.Presence.Visible)
                 {
                     kv.Value.Presence.Reset();
                     _engine.SetImageVisible(kv.Key, false);
                 }
+            }
         }
 
         private static Rectangle SearchArea(Macro m)
@@ -391,7 +463,7 @@ namespace AutoClicker
             if (c != null && c.Stamp == stamp) { c.CheckedMs = now; return c; }
 
             c = new CachedTemplate { Stamp = stamp, CheckedMs = now };
-            if (stamp == DateTime.MinValue) c.Error = "Image file not found. Pick the image again.";
+            if (stamp == DateTime.MinValue) c.Error = "Image file missing";
             else
             {
                 try
@@ -409,7 +481,7 @@ namespace AutoClicker
                     c.MaxWidth = list.Max(x => x.Width); c.MaxHeight = list.Max(x => x.Height);
                     c.MinWidth = list.Min(x => x.Width); c.MinHeight = list.Min(x => x.Height);
                 }
-                catch (Exception ex) { c.Error = "Can't use this image: " + ex.Message; }
+                catch (Exception ex) { c.Error = "Invalid image: " + ex.Message; }
             }
             _templates[key] = c;
             return c;
@@ -447,31 +519,37 @@ namespace AutoClicker
             finally { bmp.UnlockBits(data); }
         }
 
-        private LockedBitmap Capture(Rectangle area, Rectangle own, bool fast)
+        private LockedBitmap Capture(FrameKey key, Rectangle own)
         {
+            Rectangle area = key.Area;
             CaptureBuffer buf;
-            if (!_buffers.TryGetValue(area, out buf))
+            if (!_buffers.TryGetValue(key, out buf))
             {
-                if (_buffers.Count >= 12)
-                {
-                    // Areas changed a lot (resolution switches, edits): start over rather than keep old buffers.
-                    foreach (var b in _buffers.Values) b.Bitmap.Dispose();
-                    _buffers.Clear();
-                }
                 buf = new CaptureBuffer { Bitmap = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppArgb) };
-                _buffers[area] = buf;
+                _buffers[key] = buf;
             }
             bool done = false;
-            if (fast)
+            if (key.Fast)
             {
-                done = _dxgi.TryCapture(area, buf.Bitmap);
+                // If OwnWindow fallback blanking is needed, force fresh copy so black fill doesn't persist across frames.
+                if (!own.IsEmpty && !Rectangle.Intersect(own, area).IsEmpty) buf.DxgiSeq = 0;
+                done = _dxgi.TryCapture(area, buf.Bitmap, ref buf.DxgiSeq);
             }
             if (!done)
             {
+                buf.DxgiSeq = 0;
                 try
                 {
                     using (var g = Graphics.FromImage(buf.Bitmap))
+                    {
                         g.CopyFromScreen(area.Location, Point.Empty, area.Size, CopyPixelOperation.SourceCopy);
+                        if (!own.IsEmpty)
+                        {
+                            var hit = Rectangle.Intersect(own, area);
+                            if (!hit.IsEmpty)
+                                g.FillRectangle(Brushes.Black, hit.X - area.X, hit.Y - area.Y, hit.Width, hit.Height);
+                        }
+                    }
                 }
                 catch (Exception)
                 {
@@ -479,12 +557,15 @@ namespace AutoClicker
                     return null;
                 }
             }
-            if (!own.IsEmpty)
+            else if (!own.IsEmpty)
             {
                 var hit = Rectangle.Intersect(own, area);
                 if (!hit.IsEmpty)
+                {
+                    buf.DxgiSeq = 0;
                     using (var g = Graphics.FromImage(buf.Bitmap))
                         g.FillRectangle(Brushes.Black, hit.X - area.X, hit.Y - area.Y, hit.Width, hit.Height);
+                }
             }
             return new LockedBitmap(buf.Bitmap);
         }
@@ -494,7 +575,12 @@ namespace AutoClicker
             Thread t;
             lock (_threadGate) { _disposed = true; t = _thread; }
             _stop.Set();
-            if (t != null && t.IsAlive) t.Join(2000);
+            bool exited = t == null || !t.IsAlive || t.Join(2000);
+            if (exited)
+            {
+                _stop.Dispose();
+                _wake.Dispose();
+            }
         }
     }
 }

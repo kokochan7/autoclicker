@@ -39,7 +39,7 @@ namespace AutoClicker
         private static void Send(int vk, bool down)
         {
             var input = KeyNames.IsMouse(vk) ? MouseInput(vk, down) : KeyboardInput(vk, down);
-            Native.SendInput(1, new[] { input }, InputSize);
+            Native.SendInput(1, ref input, InputSize);
         }
 
         private static Native.INPUT MouseInput(int vk, bool down)
@@ -63,13 +63,14 @@ namespace AutoClicker
         private static Native.INPUT KeyboardInput(int vk, bool down)
         {
             // Send the hardware scan code as well as the virtual key, because many games read scan codes.
-            uint sc = Native.MapVirtualKey((uint)vk, Native.MAPVK_VK_TO_VSC_EX);
+            // VK_PAUSE (0x13) maps to 0xE11D which becomes Right Ctrl under KEYEVENTF_EXTENDEDKEY, so keep its VK.
+            uint sc = vk == 0x13 ? 0 : Native.MapVirtualKey((uint)vk, Native.MAPVK_VK_TO_VSC_EX);
             uint flags = down ? 0 : Native.KEYEVENTF_KEYUP;
             ushort scan = (ushort)(sc & 0xFF);
             if (scan != 0)
             {
                 flags |= Native.KEYEVENTF_SCANCODE;
-                if ((sc & 0xFF00) == 0xE000 || (sc & 0xFF00) == 0xE100) flags |= Native.KEYEVENTF_EXTENDEDKEY;
+                if ((sc & 0xFF00) == 0xE000) flags |= Native.KEYEVENTF_EXTENDEDKEY;
             }
             return new Native.INPUT
             {

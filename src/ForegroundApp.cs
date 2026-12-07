@@ -36,10 +36,31 @@ namespace AutoClicker
         private static Thread _thread;
         private static uint _threadId;
         private static WinEventProc _eventProc; // kept in a field so it isn't garbage collected
+        private static long _lastRefreshPostMs = -1000;
         private const uint WM_APP_REFRESH = 0x8001;
+        private const uint WM_QUIT = 0x0012;
+        private const int ERROR_ACCESS_DENIED = 5;
 
         /// <summary>True if this app itself runs as administrator.</summary>
-        public static readonly bool SelfElevated = IsElevated((uint)Process.GetCurrentProcess().Id) == true;
+        public static readonly bool SelfElevated = CheckSelfElevated();
+
+        private static bool CheckSelfElevated()
+        {
+            IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)Process.GetCurrentProcess().Id);
+            if (h == IntPtr.Zero) return false;
+            try
+            {
+                IntPtr token;
+                if (!OpenProcessToken(h, TOKEN_QUERY, out token)) return false;
+                try
+                {
+                    int elevated, size;
+                    return GetTokenInformation(token, TokenElevation, out elevated, 4, out size) && elevated != 0;
+                }
+                finally { CloseHandle(token); }
+            }
+            finally { CloseHandle(h); }
+        }
 
         /// <summary>Starts listening for active-window changes. Safe to call more than once.</summary>
         public static void Start()
@@ -47,27 +68,41 @@ namespace AutoClicker
             lock (Gate)
             {
                 if (_thread != null) return;
-                var ready = new ManualResetEventSlim();
-                _thread = new Thread(() =>
+                using (var ready = new ManualResetEventSlim())
                 {
-                    _threadId = GetCurrentThreadId();
-                    _eventProc = (hook, ev, hwnd, idObject, idChild, thread, time) => Refresh();
-                    IntPtr h = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _eventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
-                    SetTimer(IntPtr.Zero, IntPtr.Zero, 1000, IntPtr.Zero); // backup refresh once a second
-                    Refresh();
-                    ready.Set();
-                    MSG msg;
-                    while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
+                    _thread = new Thread(() =>
                     {
-                        if (msg.message == WM_TIMER || msg.message == WM_APP_REFRESH) Refresh();
-                        else DispatchMessage(ref msg);
-                    }
-                    if (h != IntPtr.Zero) UnhookWinEvent(h);
-                })
-                { IsBackground = true, Name = "Active app watcher" };
-                _thread.Start();
-                ready.Wait(2000);
+                        _threadId = GetCurrentThreadId();
+                        MSG msg;
+                        PeekMessage(out msg, IntPtr.Zero, 0, 0, 0);
+                        _eventProc = (hook, ev, hwnd, idObject, idChild, thread, time) => Refresh();
+                        IntPtr h = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _eventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+                        IntPtr timerId = SetTimer(IntPtr.Zero, IntPtr.Zero, 1000, IntPtr.Zero); // backup refresh once a second
+                        Refresh();
+                        try { ready.Set(); } catch (ObjectDisposedException) { }
+                        while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
+                        {
+                            if (msg.message == WM_TIMER || msg.message == WM_APP_REFRESH) Refresh();
+                            else DispatchMessage(ref msg);
+                        }
+                        if (timerId != IntPtr.Zero) KillTimer(IntPtr.Zero, timerId);
+                        if (h != IntPtr.Zero) UnhookWinEvent(h);
+                    })
+                    { IsBackground = true, Name = "Active app watcher" };
+                    _thread.Start();
+                    ready.Wait(2000);
+                }
             }
+        }
+
+        public static void Stop()
+        {
+            Thread t;
+            uint tid;
+            lock (Gate) { t = _thread; tid = _threadId; _thread = null; _threadId = 0; }
+            if (t == null) return;
+            if (tid != 0) PostThreadMessage(tid, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
+            t.Join(1000);
         }
 
         /// <summary>
@@ -85,11 +120,19 @@ namespace AutoClicker
             if (pid == 0) return null;
             if (pid == snap.Pid) return snap.Info.Name;
             Info info;
+            long now = Clock.ElapsedMilliseconds;
             lock (Gate) ByPid.TryGetValue(pid, out info);
-            if (info != null && info.Name != null) return info.Name;
-            if (_threadId != 0) PostThreadMessage(_threadId, WM_APP_REFRESH, IntPtr.Zero, IntPtr.Zero);
+            if (info != null && info.Name != null && now - info.LookedUpMs < 15000) return info.Name;
+            uint tid = _threadId;
+            if (tid != 0)
+            {
+                // Throttle refresh posts so an unresolved PID never floods the watcher thread's message queue.
+                long prev = Interlocked.Read(ref _lastRefreshPostMs);
+                if (now - prev >= 200 && Interlocked.CompareExchange(ref _lastRefreshPostMs, now, prev) == prev)
+                    PostThreadMessage(tid, WM_APP_REFRESH, IntPtr.Zero, IntPtr.Zero);
+            }
             else return NameOf(pid); // watcher not started (shouldn't happen): do it the slow way
-            return null;
+            return info?.Name;
         }
 
         /// <summary>True when the app in front runs as administrator and this app doesn't: Windows then drops our key presses.</summary>
@@ -100,14 +143,16 @@ namespace AutoClicker
             return snap.Info.Elevated == true && snap.Hwnd == GetForegroundWindow();
         }
 
-        private static string _blockedApp;
+        private static volatile string _blockedApp;
         private static long _blockedAtMs = -1;
 
         /// <summary>Called on every key press we send: remembers if Windows will have dropped it.</summary>
         public static void NotePress()
         {
-            if (!ForegroundBlocksInput()) return;
-            _blockedApp = _current.Info.Name ?? "an app";
+            if (SelfElevated) return;
+            var snap = _current;
+            if (snap.Info.Elevated != true || snap.Hwnd != GetForegroundWindow()) return;
+            _blockedApp = snap.Info.Name ?? "an app";
             Interlocked.Exchange(ref _blockedAtMs, Clock.ElapsedMilliseconds);
         }
 
@@ -123,9 +168,14 @@ namespace AutoClicker
             try
             {
                 IntPtr hwnd = GetForegroundWindow();
+                var prev = _current;
+                long now = Clock.ElapsedMilliseconds;
+                // Skip redundant allocations on the 1-second backup timer when the window hasn't changed.
+                if (hwnd == prev.Hwnd && prev.Info.Name != null && now - prev.Info.LookedUpMs < 15000) return;
+
                 uint pid = 0;
                 if (hwnd != IntPtr.Zero) GetWindowThreadProcessId(hwnd, out pid);
-                var info = pid == 0 ? new Info() : Resolve(pid);
+                var info = pid == 0 ? new Info { LookedUpMs = now } : Resolve(pid);
                 _current = new Snapshot { Hwnd = hwnd, Pid = pid, Info = info };
             }
             catch { }
@@ -135,26 +185,35 @@ namespace AutoClicker
 
         private static Info Resolve(uint pid)
         {
+            long now = Clock.ElapsedMilliseconds;
             Info info;
             lock (Gate)
             {
-                // A failed lookup (app still starting, or protected) is retried after 2 seconds instead of
-                // being remembered forever.
-                if (ByPid.TryGetValue(pid, out info) && (info.Name != null || Clock.ElapsedMilliseconds - info.LookedUpMs < 2000))
-                    return info;
+                // Expire cached entries after 15 s (2 s on failure) so reused Windows PIDs don't stay stale.
+                if (ByPid.TryGetValue(pid, out info))
+                {
+                    long ttl = info.Name != null ? 15000 : 2000;
+                    if (now - info.LookedUpMs < ttl) return info;
+                }
             }
-            info = new Info { Name = Lookup(pid), Elevated = IsElevated(pid), LookedUpMs = Clock.ElapsedMilliseconds };
+            info = LookupAndElevation(pid, now);
             lock (Gate)
             {
-                if (ByPid.Count > 256) ByPid.Clear(); // process ids get reused eventually
+                if (ByPid.Count > 256) ByPid.Clear();
                 ByPid[pid] = info;
             }
             return info;
         }
 
-        private static string Lookup(uint pid)
+        /// <summary>
+        /// Reads process exe name and elevation with a single OpenProcess handle.
+        /// Note: from a non-elevated (Medium IL) process, OpenProcessToken(TOKEN_QUERY) on an elevated (High IL)
+        /// process fails with ERROR_ACCESS_DENIED (5), which reliably indicates UIPI will block SendInput.
+        /// </summary>
+        private static Info LookupAndElevation(uint pid, long now)
         {
-            // Asking for "limited" info works even for most apps running as administrator.
+            string name = null;
+            bool? elevated = null;
             IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
             if (h != IntPtr.Zero)
             {
@@ -162,35 +221,41 @@ namespace AutoClicker
                 {
                     var sb = new StringBuilder(1024);
                     int size = sb.Capacity;
-                    if (QueryFullProcessImageName(h, 0, sb, ref size)) return Path.GetFileName(sb.ToString());
+                    if (QueryFullProcessImageName(h, 0, sb, ref size))
+                        name = Path.GetFileName(sb.ToString());
+
+                    IntPtr token;
+                    if (OpenProcessToken(h, TOKEN_QUERY, out token))
+                    {
+                        try
+                        {
+                            int val, ret;
+                            if (GetTokenInformation(token, TokenElevation, out val, 4, out ret))
+                                elevated = val != 0;
+                        }
+                        finally { CloseHandle(token); }
+                    }
+                    else if (!SelfElevated && Marshal.GetLastWin32Error() == ERROR_ACCESS_DENIED)
+                    {
+                        elevated = true;
+                    }
                 }
                 finally { CloseHandle(h); }
             }
-            // Fallback that doesn't need to open the process at all (slower: runs only on the background thread).
-            try
+            else if (!SelfElevated && Marshal.GetLastWin32Error() == ERROR_ACCESS_DENIED)
             {
-                using (var p = Process.GetProcessById((int)pid)) return p.ProcessName + ".exe";
+                elevated = true;
             }
-            catch { return null; }
-        }
 
-        private static bool? IsElevated(uint pid)
-        {
-            IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
-            if (h == IntPtr.Zero) return null;
-            try
+            if (name == null)
             {
-                IntPtr token;
-                if (!OpenProcessToken(h, TOKEN_QUERY, out token)) return null;
                 try
                 {
-                    int elevated, size;
-                    if (!GetTokenInformation(token, TokenElevation, out elevated, 4, out size)) return null;
-                    return elevated != 0;
+                    using (var p = Process.GetProcessById((int)pid)) name = p.ProcessName + ".exe";
                 }
-                finally { CloseHandle(token); }
+                catch { }
             }
-            finally { CloseHandle(h); }
+            return new Info { Name = name, Elevated = elevated, LookedUpMs = now };
         }
 
         /// <summary>Apps that have a visible, titled window right now, for the picker. Name and window title.</summary>
@@ -234,7 +299,9 @@ namespace AutoClicker
         [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, WinEventProc proc, uint pid, uint thread, uint flags);
         [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool UnhookWinEvent(IntPtr hook);
         [DllImport("user32.dll")] private static extern IntPtr SetTimer(IntPtr hWnd, IntPtr id, uint ms, IntPtr proc);
+        [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool KillTimer(IntPtr hWnd, IntPtr id);
         [DllImport("user32.dll")] private static extern int GetMessage(out MSG msg, IntPtr hWnd, uint min, uint max);
+        [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool PeekMessage(out MSG msg, IntPtr hWnd, uint min, uint max, uint remove);
         [DllImport("user32.dll")] private static extern IntPtr DispatchMessage(ref MSG msg);
         [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool PostThreadMessage(uint thread, uint msg, IntPtr w, IntPtr l);
         [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();

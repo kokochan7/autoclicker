@@ -27,7 +27,7 @@ namespace AutoClicker
             }
         }
 
-        /// <summary>Turns it on or off. On: Windows starts Curad hidden in the tray, since that's how it's normally wanted.</summary>
+        /// <summary>Turns it on or off. On: Windows starts Curad hidden in the tray.</summary>
         public static void Set(bool on)
         {
             using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
@@ -53,16 +53,16 @@ namespace AutoClicker
         }
     }
 
-    /// <summary>App-wide options. Every change applies and saves straight away, like the rest of the app.</summary>
+    /// <summary>App-wide options. Every change applies and saves immediately.</summary>
     internal sealed class SettingsForm : Form
     {
         private readonly AppSettings _s;
         private readonly Action _changed;
         private readonly string _folder;
+        private Icon _ownIcon;
         private DarkCombo _close;
-        private CheckBox _startup, _startHidden, _beeps, _bars;
+        private ToggleSwitch _startup, _startHidden, _beeps, _bars;
         private NumericUpDown _match, _scan;
-        private Label _note;
         private bool _loading;
 
         /// <param name="changed">Called after every change, to apply and save it.</param>
@@ -77,10 +77,16 @@ namespace AutoClicker
 
         private static int S(int px) => Theme.S(px);
 
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Theme.ApplyDarkTitleBar(Handle);
+        }
+
         private void Build()
         {
-            Text = AppInfo.Name + " settings";
-            BackColor = Theme.Panel;
+            Text = AppInfo.Name + " Settings";
+            BackColor = Theme.Back;
             ForeColor = Theme.Text;
             Font = Theme.Body;
             AutoScaleMode = AutoScaleMode.None;
@@ -90,61 +96,76 @@ namespace AutoClicker
             StartPosition = FormStartPosition.CenterParent;
             AutoSize = true;
             AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            Padding = new Padding(S(20), S(12), S(20), S(16));
-            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            Padding = new Padding(S(16));
+            try { _ownIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); Icon = _ownIcon; } catch { }
 
-            var grid = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, Dock = DockStyle.Fill, BackColor = Theme.Panel };
+            var card = new CardPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Fill };
+            var grid = new TableLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 2,
+                Dock = DockStyle.Fill,
+                BackColor = Theme.Panel,
+            };
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
             Section(grid, "WINDOW");
-            _close = new DarkCombo { Width = S(300) };
-            _close.Items.AddRange(new object[] { "Keep Curad running in the tray", "Exit Curad completely" });
-            _close.SelectedIndexChanged += (s, e) => Apply();
-            Row(grid, "When I close the window", _close);
-            _startup = Theme.MakeCheck("Start Curad when Windows starts (hidden in the tray)");
+            _close = new DarkCombo { Width = S(220) };
+            _close.Items.AddRange(new object[] { "Minimize to tray", "Exit completely" });
+            _close.SelectedIndexChanged += (s, e) => Apply(false);
+            Row(grid, "On close", _close);
+
+            _startup = Theme.MakeToggle("Start with Windows");
             _startup.CheckedChanged += (s, e) => ApplyStartup();
             Row(grid, "", _startup);
-            _startHidden = Theme.MakeCheck("Start hidden in the tray when I open it myself too");
-            _startHidden.CheckedChanged += (s, e) => Apply();
+
+            _startHidden = Theme.MakeToggle("Start minimized to tray");
+            _startHidden.CheckedChanged += (s, e) => Apply(false);
             Row(grid, "", _startHidden);
 
             Section(grid, "FEEDBACK");
-            _beeps = Theme.MakeCheck("Beep when a master key switches a profile on or off");
-            _beeps.CheckedChanged += (s, e) => Apply();
+            _beeps = Theme.MakeToggle("Master key beeps");
+            _beeps.CheckedChanged += (s, e) => Apply(false);
             Row(grid, "", _beeps);
-            _bars = Theme.MakeCheck("Show the on-screen ON/OFF bars");
-            _bars.CheckedChanged += (s, e) => Apply();
+
+            _bars = Theme.MakeToggle("Status overlays");
+            _bars.CheckedChanged += (s, e) => Apply(false);
             Row(grid, "", _bars);
 
-            Section(grid, "NEW IMAGE MACROS");
+            Section(grid, "IMAGE DEFAULTS");
             _match = Theme.MakeNumber(Macro.MinMatchPercent, Macro.MaxMatchPercent);
-            _match.ValueChanged += (s, e) => Apply();
-            _match.KeyUp += (s, e) => Apply();
-            Row(grid, "Match needed (%)", _match);
+            _match.ValueChanged += (s, e) => Apply(false);
+            _match.KeyUp += (s, e) => Apply(true);
+            Row(grid, "Match (%)", _match);
+
             _scan = Theme.MakeNumber(Macro.MinScanMs, Macro.MaxScanMs);
-            _scan.ValueChanged += (s, e) => Apply();
-            _scan.KeyUp += (s, e) => Apply();
-            Row(grid, "Check screen every (ms)", _scan);
+            _scan.ValueChanged += (s, e) => Apply(false);
+            _scan.KeyUp += (s, e) => Apply(true);
+            Row(grid, "Scan (ms)", _scan);
 
-            _note = new Label { AutoSize = true, MaximumSize = new Size(S(520), 0), Font = Theme.Small, ForeColor = Theme.Dim, Margin = new Padding(0, S(12), 0, S(4)) };
-            grid.Controls.Add(_note, 0, grid.RowCount);
-            grid.SetColumnSpan(_note, 2);
-            grid.RowCount++;
-
-            var buttons = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = Theme.Panel, Margin = new Padding(0, S(10), 0, 0) };
-            var folder = Theme.MakeButton("Open settings folder"); folder.FitWidth("Open settings folder");
+            var buttons = new FlowLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                WrapContents = false,
+                BackColor = Theme.Panel,
+                Margin = new Padding(0, S(16), 0, 0),
+            };
+            var folder = Theme.MakeButton("Config folder"); folder.FitWidth("Config folder");
             folder.Click += (s, e) => OpenFolder();
-            var reset = Theme.MakeButton("Reset these settings"); reset.FitWidth("Reset these settings");
+            var reset = Theme.MakeButton("Reset", ButtonStyle.Danger); reset.FitWidth("Reset");
             reset.Click += (s, e) => ResetAll();
-            var done = Theme.MakeButton("Close", true); done.FitWidth("Close");
+            var done = Theme.MakeButton("Done", ButtonStyle.Primary); done.FitWidth("Done");
             done.Click += (s, e) => Close();
             buttons.Controls.AddRange(new Control[] { folder, reset, done });
             grid.Controls.Add(buttons, 0, grid.RowCount);
             grid.SetColumnSpan(buttons, 2);
             grid.RowCount++;
 
-            Controls.Add(grid);
+            card.Controls.Add(grid);
+            Controls.Add(card);
             CancelButton = null;
             KeyPreview = true;
             KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Close(); };
@@ -153,7 +174,7 @@ namespace AutoClicker
         private static void Section(TableLayoutPanel grid, string title)
         {
             var l = Theme.MakeLabel(title, Theme.Section, Theme.Accent);
-            l.Margin = new Padding(0, grid.RowCount == 0 ? S(4) : S(14), 0, S(4));
+            l.Margin = new Padding(0, grid.RowCount == 0 ? S(2) : S(14), 0, S(6));
             grid.Controls.Add(l, 0, grid.RowCount);
             grid.SetColumnSpan(l, 2);
             grid.RowCount++;
@@ -181,19 +202,26 @@ namespace AutoClicker
                 _scan.Value = _s.DefaultScanMs;
             }
             finally { _loading = false; }
-            UpdateNote();
         }
 
-        private void Apply()
+        private void Apply(bool fromTyping)
         {
             if (_loading) return;
             _s.CloseToTray = _close.SelectedIndex != 1;
             _s.StartInTray = _startHidden.Checked;
             _s.Beeps = _beeps.Checked;
             _s.ShowBars = _bars.Checked;
-            _s.DefaultMatchPercent = (int)_match.Value;
-            _s.DefaultScanMs = (int)_scan.Value;
-            UpdateNote();
+            if (fromTyping)
+            {
+                int v;
+                if (Theme.TryReadInt(_match, out v)) _s.DefaultMatchPercent = v;
+                if (Theme.TryReadInt(_scan, out v)) _s.DefaultScanMs = v;
+            }
+            else
+            {
+                _s.DefaultMatchPercent = (int)_match.Value;
+                _s.DefaultScanMs = (int)_scan.Value;
+            }
             _changed();
         }
 
@@ -203,20 +231,10 @@ namespace AutoClicker
             try { StartWithWindows.Set(_startup.Checked); }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "Couldn't change the Windows startup setting: " + ex.Message, AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, "Startup setting failed: " + ex.Message, AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 _loading = true;
                 try { _startup.Checked = StartWithWindows.IsOn; } finally { _loading = false; }
             }
-            UpdateNote();
-        }
-
-        private void UpdateNote()
-        {
-            _note.Text = (_s.CloseToTray
-                    ? "Closing the window keeps your macros working; exit from the tray icon."
-                    : "Closing the window exits Curad and stops every macro.") +
-                " The image defaults are used when a macro is switched to \"An image appears on screen\"; existing macros keep their own values." +
-                " Beeps and bars can also be turned off for each profile.";
         }
 
         private void ResetAll()
@@ -234,7 +252,15 @@ namespace AutoClicker
                 Directory.CreateDirectory(_folder);
                 Process.Start("explorer.exe", "\"" + _folder + "\"");
             }
-            catch (Exception ex) { MessageBox.Show(this, "Couldn't open the folder: " + ex.Message + "\n\n" + _folder, AppInfo.Name); }
+            catch (Exception ex) { MessageBox.Show(this, "Couldn't open folder: " + ex.Message + "\n\n" + _folder, AppInfo.Name); }
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            Apply(false);
+            _ownIcon?.Dispose();
+            _ownIcon = null;
+            base.OnFormClosed(e);
         }
     }
 }

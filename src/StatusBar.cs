@@ -1,26 +1,35 @@
 using System;
 using System.Drawing;
-using System.Runtime.InteropServices;
+using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
 namespace AutoClicker
 {
     /// <summary>
-    /// A small always-on-top bar that shows whether a profile is ON (green) or OFF (red). It never takes the
-    /// keyboard focus away from the game, can be dragged anywhere, and can be locked so clicks go straight
-    /// through it. It is also left out of screen captures, so it never hides an icon from image detection.
+    /// A sleek always-on-top pill overlay that shows whether a profile is ON or OFF. Never steals focus,
+    /// can be dragged anywhere, toggles click-through in place without handle flicker, and is excluded from
+    /// screen captures so it never obscures icons.
     /// </summary>
     internal sealed class StatusBar : Form
     {
-        private static readonly Color OnColor = Color.FromArgb(0x1F, 0x9D, 0x4B);
-        private static readonly Color OffColor = Color.FromArgb(0xC6, 0x28, 0x28);
-        private static readonly Font BarFont = new Font("Segoe UI Semibold", 10f);
+        private static readonly Color BgColor = Color.FromArgb(0x14, 0x17, 0x1D);
+        private static readonly Color OnBorder = Color.FromArgb(0x1E, 0x6B, 0x3C);
+        private static readonly Color OffBorder = Color.FromArgb(0x5E, 0x23, 0x26);
+        private static readonly Font NameFont = new Font("Segoe UI Semibold", 9.5f);
+        private static readonly Font BadgeFont = new Font("Segoe UI Semibold", 8.25f);
+
+        private const int WS_EX_TOPMOST = 0x8;
+        private const int WS_EX_TRANSPARENT = 0x20;
+        private const int WS_EX_TOOLWINDOW = 0x80;
+        private const int WS_EX_LAYERED = 0x80000;
+        private const int WS_EX_NOACTIVATE = 0x08000000;
 
         private string _name = "";
         private bool _on;
         private bool _locked;
         private bool _dragging;
         private Point _grab;
+        private int _badgeWidth;
 
         /// <summary>Dragging finished: the new top-left corner, to save.</summary>
         public event Action<Point> Moved;
@@ -33,8 +42,8 @@ namespace AutoClicker
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.None;
             DoubleBuffered = true;
-            BackColor = OffColor;
-            Opacity = 0.9; // also makes it a layered window, which click-through needs
+            BackColor = BgColor;
+            Opacity = 0.92; // also makes it a layered window, which click-through needs
             Cursor = Cursors.SizeAll;
             UpdateSize();
         }
@@ -45,11 +54,9 @@ namespace AutoClicker
         {
             get
             {
-                const int WS_EX_TOPMOST = 0x8, WS_EX_TRANSPARENT = 0x20, WS_EX_TOOLWINDOW = 0x80, WS_EX_LAYERED = 0x80000, WS_EX_NOACTIVATE = 0x08000000;
                 var cp = base.CreateParams;
-                // Tool window: no taskbar or Alt+Tab entry. No-activate: clicking it never takes focus from the game.
                 cp.ExStyle |= WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED;
-                if (_locked) cp.ExStyle |= WS_EX_TRANSPARENT; // clicks go through to whatever is underneath
+                if (_locked) cp.ExStyle |= WS_EX_TRANSPARENT;
                 return cp;
             }
         }
@@ -57,8 +64,9 @@ namespace AutoClicker
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            // Leave the bar out of screen captures (Windows 10 2004 and later), so image detection sees what's under it.
-            try { SetWindowDisplayAffinity(Handle, WDA_EXCLUDEFROMCAPTURE); } catch { }
+            // Leave the bar out of screen captures (Windows 10 2004+), so image detection sees what's under it.
+            try { Native.SetWindowDisplayAffinity(Handle, Native.WDA_EXCLUDEFROMCAPTURE); } catch { }
+            ApplyRoundRegion();
         }
 
         /// <summary>Updates what the bar shows. Only repaints when something changed.</summary>
@@ -68,35 +76,77 @@ namespace AutoClicker
             {
                 _locked = locked;
                 Cursor = locked ? Cursors.Default : Cursors.SizeAll;
-                if (IsHandleCreated) RecreateHandle();
+                // Toggle WS_EX_TRANSPARENT in place: avoids RecreateHandle flicker and preserves capture affinity.
+                if (IsHandleCreated)
+                {
+                    long ex = Native.GetWindowLongPtr(Handle, Native.GWL_EXSTYLE);
+                    ex = locked ? (ex | WS_EX_TRANSPARENT) : (ex & ~WS_EX_TRANSPARENT);
+                    Native.SetWindowLongPtr(Handle, Native.GWL_EXSTYLE, ex);
+                }
             }
-            if (name == _name && on == _on) return;
-            _name = name ?? "";
+            string clean = name ?? "";
+            bool nameChanged = clean != _name;
+            if (!nameChanged && on == _on) return;
+            _name = clean;
             _on = on;
-            BackColor = on ? OnColor : OffColor;
-            UpdateSize();
+            if (nameChanged) UpdateSize();
             Invalidate();
         }
 
-        private string BarText => (string.IsNullOrWhiteSpace(_name) ? "" : _name + "   ") + (_on ? "ON" : "OFF");
-
         private void UpdateSize()
         {
-            var text = TextRenderer.MeasureText(BarText, BarFont);
-            Size = new Size(Math.Max(Theme.S(90), text.Width + Theme.S(28)), Math.Max(Theme.S(26), text.Height + Theme.S(8)));
+            int badgeOn = TextRenderer.MeasureText("ON", BadgeFont).Width;
+            int badgeOff = TextRenderer.MeasureText("OFF", BadgeFont).Width;
+            // Fixed badge width so toggling ON/OFF never shifts the pill width horizontally.
+            _badgeWidth = Math.Max(badgeOn, badgeOff) + Theme.S(12);
+            int nameW = string.IsNullOrWhiteSpace(_name) ? 0 : TextRenderer.MeasureText(_name, NameFont).Width + Theme.S(10);
+            int w = Theme.S(24) + nameW + _badgeWidth + Theme.S(10);
+            int h = Math.Max(Theme.S(28), Math.Max(NameFont.Height, BadgeFont.Height) + Theme.S(10));
+            Size = new Size(Math.Max(Theme.S(92), w), h);
+            ApplyRoundRegion();
+        }
+
+        private void ApplyRoundRegion()
+        {
+            if (Width <= 0 || Height <= 0) return;
+            using (var path = FlatButton.Rounded(new Rectangle(0, 0, Width, Height), Height / 2))
+            {
+                var old = Region;
+                Region = new Region(path);
+                old?.Dispose();
+            }
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            var r = ClientRectangle;
-            using (var dot = new SolidBrush(Color.FromArgb(230, 255, 255, 255)))
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(BgColor);
+
+            var outer = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (var path = FlatButton.Rounded(outer, Height / 2))
+            using (var pen = new Pen(_on ? OnBorder : OffBorder, 1f))
+                g.DrawPath(pen, path);
+
+            Color dotColor = _on ? Theme.Good : Theme.Warn;
+            int d = Theme.S(8);
+            using (var dot = new SolidBrush(dotColor))
+                g.FillEllipse(dot, Theme.S(10), (Height - d) / 2, d, d);
+
+            int badgeH = Height - Theme.S(8);
+            var badgeRect = new Rectangle(Width - _badgeWidth - Theme.S(6), (Height - badgeH) / 2, _badgeWidth, badgeH);
+            using (var bp = FlatButton.Rounded(badgeRect, badgeH / 2))
+            using (var bb = new SolidBrush(_on ? Theme.GoodTint : Theme.WarnTint))
+                g.FillPath(bb, bp);
+            TextRenderer.DrawText(g, _on ? "ON" : "OFF", BadgeFont, badgeRect, dotColor,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+
+            if (!string.IsNullOrWhiteSpace(_name))
             {
-                int d = Theme.S(8);
-                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                e.Graphics.FillEllipse(dot, Theme.S(9), (r.Height - d) / 2, d, d);
+                var textRect = new Rectangle(Theme.S(23), 0, badgeRect.Left - Theme.S(28), Height);
+                TextRenderer.DrawText(g, _name, NameFont, textRect, Theme.Text,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
             }
-            var textRect = new Rectangle(Theme.S(22), 0, r.Width - Theme.S(26), r.Height);
-            TextRenderer.DrawText(e.Graphics, BarText, BarFont, textRect, Color.White, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -130,7 +180,7 @@ namespace AutoClicker
         {
             if (!IsHandleCreated || !Visible) return;
             const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOACTIVATE = 0x10;
-            SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
+            Native.SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
         }
 
         /// <summary>A spot on screen for the bar: the saved one if it's still on a monitor, else top centre.</summary>
@@ -139,17 +189,9 @@ namespace AutoClicker
             var saved = new Rectangle(x, y, size.Width, size.Height);
             if (x != int.MinValue)
                 foreach (var s in Screen.AllScreens)
-                    if (s.WorkingArea.IntersectsWith(saved)) return saved.Location;
+                    if (s.Bounds.IntersectsWith(saved)) return saved.Location;
             var wa = Screen.PrimaryScreen.WorkingArea;
             return new Point(wa.Left + (wa.Width - size.Width) / 2, wa.Top + Theme.S(8) + index * (size.Height + Theme.S(6)));
         }
-
-        private const uint WDA_EXCLUDEFROMCAPTURE = 0x11;
-
-        [DllImport("user32.dll")]
-        private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint affinity);
-
-        [DllImport("user32.dll")]
-        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
     }
 }

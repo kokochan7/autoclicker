@@ -103,7 +103,21 @@ namespace AutoClicker
         public static bool SameApp(string a, string b)
         {
             if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
+            // Fast path for already-normalized exe names (avoids allocations on every macro press).
+            if (IsCleanApp(a) && IsCleanApp(b))
+                return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
             return string.Equals(CleanApp(a), CleanApp(b), StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsCleanApp(string name)
+        {
+            int len = name.Length;
+            if (len < 5) return false;
+            if (char.IsWhiteSpace(name[0]) || char.IsWhiteSpace(name[len - 1])) return false;
+            if (!name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return false;
+            for (int i = 0; i < len; i++)
+                if (name[i] == '\\' || name[i] == '/') return false;
+            return true;
         }
 
         public static string CleanApp(string name)

@@ -75,6 +75,7 @@ namespace AutoClicker
                 }
                 finally
                 {
+                    ForegroundApp.Stop();
                     TimerResolution.ReleaseAll();
                 }
             }
