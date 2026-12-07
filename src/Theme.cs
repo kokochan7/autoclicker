@@ -7,7 +7,7 @@ using System.Windows.Forms;
 
 namespace AutoClicker
 {
-    internal enum ButtonStyle { Default, Primary, Success, Danger, Ghost }
+    internal enum ButtonStyle { Default, Primary, Success, Danger, DangerSolid, Ghost }
 
     /// <summary>Modern dark zinc/slate palette, DPI scaling helpers, and custom-drawn controls.</summary>
     internal static class Theme
@@ -41,6 +41,7 @@ namespace AutoClicker
         public static readonly Color GoodHover = Color.FromArgb(0x34, 0xD3, 0x72);
         public static readonly Color GoodTint = Color.FromArgb(0x13, 0x28, 0x1B);
         public static readonly Color Warn = Color.FromArgb(0xEF, 0x44, 0x44);
+        public static readonly Color WarnSolid = Color.FromArgb(0xDC, 0x26, 0x26);
         public static readonly Color WarnTint = Color.FromArgb(0x2C, 0x16, 0x18);
 
         public static readonly Font Body = new Font("Segoe UI", 9.25f);
@@ -348,6 +349,11 @@ namespace AutoClicker
                         fill = _hover ? Theme.WarnTint : Theme.Field;
                         border = _hover ? Theme.Warn : Theme.Border;
                         fg = _hover ? Theme.Warn : Theme.Text;
+                        break;
+                    case ButtonStyle.DangerSolid:
+                        fill = _pressed ? Theme.WarnSolid : (_hover ? Theme.Warn : Theme.WarnSolid);
+                        border = fill;
+                        fg = Color.White;
                         break;
                     case ButtonStyle.Ghost:
                         fill = _hover ? Theme.Field : (Parent?.BackColor ?? Theme.Sidebar);

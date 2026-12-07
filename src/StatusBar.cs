@@ -12,9 +12,11 @@ namespace AutoClicker
     /// </summary>
     internal sealed class StatusBar : Form
     {
-        private static readonly Color BgColor = Color.FromArgb(0x14, 0x17, 0x1D);
-        private static readonly Color OnBorder = Color.FromArgb(0x1E, 0x6B, 0x3C);
-        private static readonly Color OffBorder = Color.FromArgb(0x5E, 0x23, 0x26);
+        private static readonly Color OnBg = Color.FromArgb(0x16, 0xA3, 0x4A);
+        private static readonly Color OffBg = Color.FromArgb(0xDC, 0x26, 0x26);
+        private static readonly Color OnBorder = Color.FromArgb(0x4A, 0xDE, 0x80);
+        private static readonly Color OffBorder = Color.FromArgb(0xF8, 0x71, 0x71);
+        private static readonly Color BadgeBg = Color.FromArgb(65, 0, 0, 0);
         private static readonly Font NameFont = new Font("Segoe UI Semibold", 9.5f);
         private static readonly Font BadgeFont = new Font("Segoe UI Semibold", 8.25f);
 
@@ -42,8 +44,8 @@ namespace AutoClicker
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.None;
             DoubleBuffered = true;
-            BackColor = BgColor;
-            Opacity = 0.92; // also makes it a layered window, which click-through needs
+            BackColor = OffBg;
+            Opacity = 0.94; // also makes it a layered window, which click-through needs
             Cursor = Cursors.SizeAll;
             UpdateSize();
         }
@@ -89,6 +91,7 @@ namespace AutoClicker
             if (!nameChanged && on == _on) return;
             _name = clean;
             _on = on;
+            BackColor = on ? OnBg : OffBg;
             if (nameChanged) UpdateSize();
             Invalidate();
         }
@@ -121,30 +124,29 @@ namespace AutoClicker
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(BgColor);
+            g.Clear(_on ? OnBg : OffBg);
 
             var outer = new Rectangle(0, 0, Width - 1, Height - 1);
             using (var path = FlatButton.Rounded(outer, Height / 2))
-            using (var pen = new Pen(_on ? OnBorder : OffBorder, 1f))
+            using (var pen = new Pen(_on ? OnBorder : OffBorder, 1.5f))
                 g.DrawPath(pen, path);
 
-            Color dotColor = _on ? Theme.Good : Theme.Warn;
             int d = Theme.S(8);
-            using (var dot = new SolidBrush(dotColor))
+            using (var dot = new SolidBrush(Color.FromArgb(240, 255, 255, 255)))
                 g.FillEllipse(dot, Theme.S(10), (Height - d) / 2, d, d);
 
             int badgeH = Height - Theme.S(8);
             var badgeRect = new Rectangle(Width - _badgeWidth - Theme.S(6), (Height - badgeH) / 2, _badgeWidth, badgeH);
             using (var bp = FlatButton.Rounded(badgeRect, badgeH / 2))
-            using (var bb = new SolidBrush(_on ? Theme.GoodTint : Theme.WarnTint))
+            using (var bb = new SolidBrush(BadgeBg))
                 g.FillPath(bb, bp);
-            TextRenderer.DrawText(g, _on ? "ON" : "OFF", BadgeFont, badgeRect, dotColor,
+            TextRenderer.DrawText(g, _on ? "ON" : "OFF", BadgeFont, badgeRect, Color.White,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
 
             if (!string.IsNullOrWhiteSpace(_name))
             {
                 var textRect = new Rectangle(Theme.S(23), 0, badgeRect.Left - Theme.S(28), Height);
-                TextRenderer.DrawText(g, _name, NameFont, textRect, Theme.Text,
+                TextRenderer.DrawText(g, _name, NameFont, textRect, Color.White,
                     TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
             }
         }

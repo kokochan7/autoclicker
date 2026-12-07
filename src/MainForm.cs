@@ -226,7 +226,7 @@ namespace AutoClicker
                 var g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 int dot = S(9);
-                using (var b = new SolidBrush(_engine.On ? Theme.Good : Theme.Muted))
+                using (var b = new SolidBrush(_engine.On ? Theme.Good : Theme.Warn))
                     g.FillEllipse(b, S(20), (_header.Height - dot) / 2, dot, dot);
                 using (var pen = new Pen(Theme.Border))
                     g.DrawLine(pen, 0, _header.Height - 1, _header.Width, _header.Height - 1);
@@ -1362,7 +1362,7 @@ namespace AutoClicker
         {
             bool on = _engine.On;
             _masterButton.Text = on ? "MACROS ON" : "MACROS OFF";
-            _masterButton.Style = on ? ButtonStyle.Success : ButtonStyle.Default;
+            _masterButton.Style = on ? ButtonStyle.Success : ButtonStyle.DangerSolid;
             _header.Invalidate();
             _trayToggle.Checked = on;
             _tray.Text = on ? AppInfo.Name + " (on)" : AppInfo.Name + " (off)";
