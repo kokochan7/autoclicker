@@ -245,6 +245,21 @@ public class ReviewFixTests
         Assert.Equal(0, AppSettings.Parse("[profile]\nclick_pause_ms=-50\n").Profiles[0].ClickPauseMs);
         Assert.Equal(Profile.MaxClickPauseMs, AppSettings.Parse("[profile]\nclick_pause_ms=99999\n").Profiles[0].ClickPauseMs);
     }
+
+    [Fact]
+    public void SelectedProfile_RoundTripsAndClampsInSettings()
+    {
+        var s = new AppSettings { SelectedProfile = 1 };
+        s.Profiles.Add(new Profile { Name = "A" });
+        s.Profiles.Add(new Profile { Name = "B" });
+        string text = s.Serialize();
+        Assert.Contains("selected_profile=1", text);
+        Assert.Equal(1, AppSettings.Parse(text).SelectedProfile);
+
+        // Out-of-range selected_profile clamps cleanly into valid profile indices.
+        Assert.Equal(0, AppSettings.Parse("[app]\nselected_profile=5\n[profile]\nname=Only\n").SelectedProfile);
+        Assert.Equal(0, AppSettings.Parse("[app]\nselected_profile=-2\n[profile]\nname=Only\n").SelectedProfile);
+    }
 }
 
 public class MatcherOptionTests

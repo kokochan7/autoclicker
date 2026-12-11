@@ -16,6 +16,7 @@ namespace AutoClicker
     public sealed class AppSettings
     {
         public bool MacrosOn = true;
+        public int SelectedProfile;
         public List<Profile> Profiles = new List<Profile>();
 
         // App-wide options (the Settings window).
@@ -51,6 +52,7 @@ namespace AutoClicker
         {
             DefaultMatchPercent = Math.Max(Macro.MinMatchPercent, Math.Min(Macro.MaxMatchPercent, DefaultMatchPercent));
             DefaultScanMs = Math.Max(Macro.MinScanMs, Math.Min(Macro.MaxScanMs, DefaultScanMs));
+            SelectedProfile = Profiles.Count == 0 ? 0 : Math.Max(0, Math.Min(SelectedProfile, Profiles.Count - 1));
         }
 
         /// <summary>Every macro of every profile, in order.</summary>
@@ -124,6 +126,8 @@ namespace AutoClicker
             sb.AppendLine("status_bars=" + (ShowBars ? "true" : "false"));
             sb.AppendLine("default_match_percent=" + DefaultMatchPercent.ToString(CultureInfo.InvariantCulture));
             sb.AppendLine("default_scan_ms=" + DefaultScanMs.ToString(CultureInfo.InvariantCulture));
+            if (SelectedProfile > 0)
+                sb.AppendLine("selected_profile=" + SelectedProfile.ToString(CultureInfo.InvariantCulture));
             foreach (var p in Profiles)
             {
                 sb.AppendLine();
@@ -216,6 +220,7 @@ namespace AutoClicker
                         case "status_bars": s.ShowBars = ParseBool(val, true); break;
                         case "default_match_percent": s.DefaultMatchPercent = ParseInt(val, 90); break;
                         case "default_scan_ms": s.DefaultScanMs = ParseInt(val, 200); break;
+                        case "selected_profile": s.SelectedProfile = ParseInt(val, 0); break;
                     }
                 }
                 else if (section == "profile" && prof != null)

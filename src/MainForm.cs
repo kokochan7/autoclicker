@@ -115,7 +115,7 @@ namespace AutoClicker
 
             BuildUi();
             BuildTray();
-            LoadProfile(0);
+            LoadProfile(_settings.SelectedProfile);
             UpdateMaster();
 
             _saveTimer.Tick += (s, e) => { _saveTimer.Stop(); ApplyAndSave(); };
@@ -292,7 +292,7 @@ namespace AutoClicker
             profileTop.Controls.Add(_deleteProfileButton);
 
             _profileCombo = new DarkCombo { Dock = DockStyle.Top, MaxDropDownItems = 16 };
-            _profileCombo.SelectedIndexChanged += (s, e) => { if (!_loading && _profileCombo.SelectedIndex >= 0) LoadProfile(_profileCombo.SelectedIndex); };
+            _profileCombo.SelectedIndexChanged += (s, e) => { if (!_loading && _profileCombo.SelectedIndex >= 0) { LoadProfile(_profileCombo.SelectedIndex); ScheduleSave(); } };
 
             var profileGap = new Panel { Dock = DockStyle.Top, Height = S(16), BackColor = Theme.Sidebar };
             var listHeader = Theme.MakeLabel("MACROS", Theme.Section, Theme.Dim);
@@ -1205,6 +1205,7 @@ namespace AutoClicker
             CancelCapture();
             if (_pickAppTimer.Enabled) EndPickApp(null);
             _profileIndex = Math.Max(0, Math.Min(index, _settings.Profiles.Count - 1));
+            _settings.SelectedProfile = _profileIndex;
             FillProfileCombo();
             var p = CurrentProfile;
             _loading = true;
@@ -1221,6 +1222,7 @@ namespace AutoClicker
             FillAppList(false);
             RefreshProfileText();
             LoadList(0);
+            RefreshBars();
         }
 
         private void ProfileChanged(bool fromTyping = false)
@@ -1401,13 +1403,12 @@ namespace AutoClicker
         {
             if (_bars == null || _engine == null) return;
             bool editorOpen = Visible && WindowState != FormWindowState.Minimized;
-            string front = null;
-            bool frontRead = false;
             _barKeep.Clear();
-            for (int i = 0; i < _settings.Profiles.Count; i++)
+
+            // Show the overlay pill only for the currently selected profile.
+            var p = CurrentProfile;
+            if (p != null && _settings.ShowBars && p.ShowBar && p.ToggleKey != 0)
             {
-                var p = _settings.Profiles[i];
-                if (!_settings.ShowBars || !p.ShowBar || p.ToggleKey == 0) continue;
                 _barKeep.Add(p.Id);
                 StatusBar bar;
                 if (!_bars.TryGetValue(p.Id, out bar))
@@ -1417,18 +1418,14 @@ namespace AutoClicker
                     bar.Moved += pt => BarMoved(id, pt);
                     _bars[p.Id] = bar;
                     bar.SetState(ProfileLabel(p), false, p.BarLocked);
-                    bar.Location = StatusBar.PlaceOnScreen(p.BarX, p.BarY, i, bar.Size);
+                    bar.Location = StatusBar.PlaceOnScreen(p.BarX, p.BarY, 0, bar.Size);
                 }
                 bar.SetState(ProfileLabel(p), _engine.On && _engine.ProfileOn(p.Id), p.BarLocked);
-                bool show = editorOpen || !p.HasApp;
-                if (!show)
-                {
-                    if (!frontRead) { front = ForegroundApp.Current(); frontRead = true; }
-                    show = Macro.SameApp(front, p.AppName);
-                }
+                bool show = editorOpen || !p.HasApp || Macro.SameApp(ForegroundApp.Current(), p.AppName);
                 if (show && !bar.Visible) bar.Show();
                 else if (!show && bar.Visible) bar.Hide();
             }
+
             if (_bars.Count > _barKeep.Count)
             {
                 _barRemove.Clear();
